@@ -1,0 +1,439 @@
+"""The `analysts` command. Each agent role has its own command group, so a host can allow-list exactly one group per agent:
+
+    analyst  : thesis draft|revise|request-counsel|withdraw|shelve|show|list, report save|list|show   (the only write path of the Analyst)
+    counsel  : counsel record                                                                          (Counsel's verdict: approve, require_changes, reject)
+    operator : operator present|decide|recheck|stale|expire                                            (shows the plan to the person, records the answer;
+                                                                                                        the person places any order by hand)
+    registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
+    person   : settings show|set                                                                       (politics; never allow-listed for an agent)
+    waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
+                                                                                                        never allow-listed for an agent)
+    agents   : mcp                                                                                     (read-only tools, optional extra)
+
+JSON goes in on stdin (or --file) and comes out on stdout; problems go to stderr with exit code 1. Nothing here touches a network,
+a token or a broker, and nothing records an order; `mcp` is the only command that does, and it only reads.
+"""
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from analysts import thesis
+from analysts.clock import Clock
+from analysts.config import SERVICE_PORTS, get_instance
+from analysts.errors import AnalystsError, ThesisError
+from analysts.store import SETTINGS, VENDOR_CAP, AnalystStore
+from analysts.waker import same_vendor
+from analysts.waker_store import PROFILES, TEMPLATES
+
+
+# A session the waker started has ANALYSTS_WAKE_PROFILE in its environment (the launcher inherits it; the child `analysts` processes too). Then the CLI
+# itself refuses everything outside that profile's group, on top of the host's allow-list. No variable (the person, the Operator) = no gate.
+# The variable is a label set by the launcher, not authentication: an agent with a free shell could unset it, which is why the host's
+# allow-list must also hold (docs/analyst.md section 6).
+PROFILE_GROUPS = {
+    "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "mcp": None},
+    "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "mcp": None},
+}
+
+
+def profile_allows(profile, cmd, sub):
+    group = PROFILE_GROUPS.get(profile, {})
+    return cmd in group and (group[cmd] is None or sub in group[cmd])
+
+
+def effective_actor(args):
+    """The audit name: `--actor` for the person; a wake profile cannot choose its own name."""
+    return None if os.environ.get("ANALYSTS_WAKE_PROFILE") else getattr(args, "actor", None)
+
+
+def _profile_gate(args):
+    profile = os.environ.get("ANALYSTS_WAKE_PROFILE")
+    if profile and not profile_allows(profile, args.cmd, getattr(args, "sub", None)):
+        raise AnalystsError(f"the {profile!r} wake profile may not run `analysts {args.cmd} {getattr(args, 'sub', None) or ''}`".rstrip() + " (its group is fixed)")
+
+
+def _emit(out, data):
+    out.write(json.dumps(data, sort_keys=True) + "\n")
+
+
+def _read_json(args, stdin):
+    raw = Path(args.file).expanduser().read_text() if getattr(args, "file", None) else stdin.read()
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise AnalystsError("input is not valid JSON") from None
+
+
+def _shown(row):
+    row = dict(row)
+    if "content" in row:
+        row["content"] = thesis.label_for_reader(row["content"])
+    return row
+
+
+def run(args, instance, clock, stdin, out, err):
+    try:
+        _profile_gate(args)
+        if args.cmd == "mcp":
+            return _mcp(args, instance, err)
+        store = AnalystStore(instance.db_path, clock)
+        try:
+            if args.cmd == "waker":
+                return _waker(args, instance, store, clock, out, err)
+            return _dispatch(args, store, stdin, out)
+        finally:
+            store.close()
+    except ThesisError as e:
+        for p in e.problems:
+            err.write(f"error: {p}\n")
+        return 1
+    except AnalystsError as e:
+        err.write(f"error: {e}\n")
+        return 1
+
+
+def _dispatch(args, store, stdin, out):
+    cmd, sub = args.cmd, getattr(args, "sub", None)
+    who = effective_actor(args) or cmd
+    if cmd == "settings":
+        if sub == "show":
+            _emit(out, store.settings())
+            return 0
+        try:
+            value = int(args.value)
+        except ValueError:
+            raise AnalystsError(f"{args.name} must be a whole number") from None
+        _emit(out, {"changed": store.set_setting(args.name, value, actor="person")})
+        return 0
+    if cmd == "thesis":
+        if sub == "draft":
+            _emit(out, store.draft(_read_json(args, stdin), author=who))
+        elif sub == "revise":
+            _emit(out, store.revise(args.id, _read_json(args, stdin), author=who))
+        elif sub == "request-counsel":
+            _emit(out, store.request_counsel(args.id, actor=who))
+        elif sub == "withdraw":
+            _emit(out, store.withdraw(args.id, note=args.note, actor=who))
+        elif sub == "shelve":
+            _emit(out, store.shelve(args.id, note=args.note, actor=who))
+        elif sub == "show":
+            _emit(out, _shown(store.get(args.id, args.version)))
+        else:
+            _emit(out, {"theses": store.list(args.state)})
+        return 0
+    if cmd == "counsel":
+        v = _read_json(args, stdin)
+        if not isinstance(v, dict):
+            raise AnalystsError("the verdict must be a JSON object {verdict, concerns, reasoning, model, vendor}")
+        model, vendor = v.get("model"), v.get("vendor")
+        if os.environ.get("ANALYSTS_WAKE_PROFILE") == "counsel":
+            # a woken Counsel does not name itself: the person declared its model and vendor (and the Analyst's); a verdict from the Analyst's vendor is refused
+            model, vendor, analyst_vendor = store.get_config("model.counsel"), store.get_config("vendor.counsel"), store.get_config("vendor.analyst")
+            if not (model and vendor and analyst_vendor):
+                raise AnalystsError("the person has not declared the Analyst's and Counsel's vendor and Counsel's model (`analysts waker identity set`)")
+            if same_vendor(vendor, analyst_vendor):
+                raise AnalystsError("Counsel's declared vendor is the Analyst's vendor: Counsel must be a different vendor")
+        _emit(out, store.counsel_verdict(args.id, version=args.version, content_hash=args.hash, verdict=v.get("verdict"),
+                                         concerns=v.get("concerns", []), reasoning=v.get("reasoning"), model=model,
+                                         vendor=vendor, actor=who))
+        return 0
+    if cmd == "operator":
+        if sub == "present":
+            _emit(out, _shown(store.present(args.id, actor=who, note=args.note)))
+        elif sub == "decide":
+            _emit(out, store.decide(args.id, decision=args.decision, actor=who, note=args.note))
+        elif sub == "recheck":
+            _emit(out, store.recheck(args.id, outcome=args.outcome, note=args.note, actor=who))
+        elif sub == "expire":
+            _emit(out, store.expire(args.id, actor=who, note=args.note))
+        else:
+            _emit(out, {"stale": store.stale_plans()})
+        return 0
+    if cmd == "filing":
+        if sub == "pending":
+            _emit(out, store.pending_bundle())
+        elif args.receipts_file:
+            if args.filing_id is not None or args.registrar_ref:
+                raise AnalystsError("give either FILING_ID with --registrar-ref, or --receipts-file, not both")
+            try:
+                data = json.loads(Path(args.receipts_file).read_text())
+                receipts = [(r["filing_id"], r["registrar_ref"]) for r in data["receipts"]]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                raise AnalystsError(f"unreadable receipts file: {e}")
+            if data.get("source") != store.instance_id:
+                raise AnalystsError(f"receipts are for source {data.get('source')!r}, this database is {store.instance_id!r}")
+            store.confirm_filings(receipts, actor=who)
+            _emit(out, {"confirmed": [f for f, _ in receipts]})
+        else:
+            if args.filing_id is None or not args.registrar_ref:
+                raise AnalystsError("give FILING_ID and --registrar-ref, or --receipts-file")
+            store.confirm_filing(args.filing_id, registrar_ref=args.registrar_ref, actor=who)
+            _emit(out, {"confirmed": args.filing_id})
+        return 0
+    if cmd == "report":
+        if sub == "save":
+            _emit(out, store.save_report(kind=args.kind, title=args.title, body=stdin.read(), author=who))
+        elif sub == "show":
+            r = store.get_report(args.id)
+            r["body"] = {"llm_authored": True, "text": r["body"]}
+            _emit(out, r)
+        else:
+            _emit(out, {"reports": store.list_reports()})
+        return 0
+    raise AnalystsError(f"unknown command {cmd}")
+
+
+def _waker(args, instance, store, clock, out, err):
+    """Everything under `waker` is the person's politics or the waker process; none of it is for an agent profile."""
+    from analysts import wakerd
+    sub, sub2 = args.sub, getattr(args, "sub2", None)
+    who = "person"
+    if sub == "rules":
+        if sub2 == "add":
+            match = {k: getattr(args, k) for k in ("kind", "source", "subject", "topic") if getattr(args, k)}
+            _emit(out, {"added": store.add_rule({"match": match, "profile": args.profile, "template": args.template, "note": args.note}, actor=who)})
+        elif sub2 == "remove":
+            store.remove_rule(args.id, actor=who)
+            _emit(out, {"removed": args.id})
+        else:
+            _emit(out, {"rules": store.rules()})
+    elif sub == "launcher":
+        key = f"launcher.{args.profile}"
+        if sub2 == "set":
+            argv = [a for a in args.argv if a != "--"] if args.argv[:1] == ["--"] else list(args.argv)
+            if not argv or not all(isinstance(a, str) and a and "\x00" not in a for a in argv):
+                raise AnalystsError("give the launcher command after --, for example: waker launcher set -- /path/to/script arg")
+            store.set_config(key, argv, actor=who)
+            _emit(out, {"launcher": argv})
+        elif sub2 == "clear":
+            store.set_config(key, None, actor=who)
+            _emit(out, {"launcher": None})
+        else:
+            _emit(out, {"launcher": store.get_config(key)})
+    elif sub == "identity":
+        if sub2 == "set":
+            vendor, model = args.vendor.strip(), (args.model or "").strip()
+            if not vendor or len(vendor) > VENDOR_CAP or thesis.CONTROL_RE.search(vendor):
+                raise AnalystsError(f"--vendor is required: plain text of at most {VENDOR_CAP} characters")
+            if args.profile == "counsel":
+                if not model or len(model) > 80 or thesis.CONTROL_RE.search(model):
+                    raise AnalystsError("--model is required for counsel (at most 80 characters): it is recorded in every verdict")
+                store.set_config("model.counsel", model, actor=who)
+            elif model:
+                raise AnalystsError("--model is only recorded for counsel")
+            store.set_config(f"vendor.{args.profile}", vendor, actor=who)
+        _emit(out, _identity(store))
+    elif sub == "counsel":
+        if sub2 == "requeue":
+            store.requeue_round(args.id, actor=who)
+            _emit(out, {"requeued": args.id})
+        else:
+            _emit(out, {"rounds": store.open_rounds()})
+    elif sub == "lens":
+        if sub2 == "set":
+            path = Path(args.file).expanduser().absolute()
+            from analysts.waker import read_lens
+            try:
+                _, name, version = read_lens(path)
+            except (OSError, ValueError, UnicodeError) as e:
+                raise AnalystsError(f"cannot use that Lens file: {e}") from None
+            store.set_config("lens_file", str(path), actor=who)
+            _emit(out, {"lens_file": str(path), "name": name, "version": version})
+        elif sub2 == "clear":
+            store.set_config("lens_file", None, actor=who)
+            _emit(out, {"lens_file": None})
+        else:
+            path = store.get_config("lens_file")
+            _emit(out, {"lens_file": path})
+    elif sub in ("pause", "resume"):
+        store.set_config("paused", sub == "pause", actor=who)
+        _emit(out, {"paused": sub == "pause"})
+    elif sub == "scan":
+        scan_id, new = store.enqueue_scan()
+        running = wakerd.read_pid(instance) is not None
+        if not running:
+            err.write("warning: no waker is running, so the queued scan waits for `analysts waker start`\n")
+        _emit(out, {"scan_id": scan_id, "queued": new, "waker_running": running})
+    elif sub == "audit":
+        _emit(out, {"audit": store.audit_rows(args.limit)})
+    elif sub == "status":
+        pid = wakerd.read_pid(instance)
+        _emit(out, {"running": pid is not None, "pid": pid, "paused": bool(store.get_config("paused")),
+                    "launcher_set": store.get_config("launcher.analyst") is not None,
+                    "launchers": {p: store.get_config(f"launcher.{p}") is not None for p in ("analyst", "counsel")}, "identity": _identity(store),
+                    "counsel_rounds": store.open_rounds(), "lens_set": store.get_config("lens_file") is not None,
+                    "rules": len(store.rules()), "settings": {k: store.get_setting(k) for k in waker_limits()},
+                    "pending_scans": store.pending_scans(), "last_audit": store.audit_rows(5)})
+    else:
+        return _waker_process(args, instance, store, clock, out, err)
+    return 0
+
+
+def _identity(store):
+    a, c = store.get_config("vendor.analyst"), store.get_config("vendor.counsel")
+    return {"analyst": {"vendor": a} if a else None, "counsel": {"vendor": c, "model": store.get_config("model.counsel")} if c else None}
+
+
+def waker_limits():
+    from analysts.waker import LIMIT_SETTINGS
+    return LIMIT_SETTINGS
+
+
+def _waker_process(args, instance, store, clock, out, err):
+    from analysts import wakerd
+    say = lambda text: out.write(text + "\n")
+    token_file = Path(args.token_file).expanduser() if getattr(args, "token_file", None) else instance.token_file("eventhub")
+    if args.sub == "stop":
+        return wakerd.stop(instance, say)
+    if args.sub == "start":
+        return wakerd.start(instance, getattr(args, "token_file", None), say, ["--skip-backlog"] if args.skip_backlog else [])
+    if args.sub == "run":
+        hub = wakerd.Hub(instance.service_url("eventhub"), wakerd.read_token(token_file))
+        return wakerd.run_foreground(instance, store, clock, hub, wakerd.make_out(clock, out), skip_backlog=args.skip_backlog)
+    raise AnalystsError(f"unknown waker command {args.sub}")
+
+
+def _mcp(args, instance, err):
+    """Read-only tools on stdio. stdout belongs to the protocol, so messages go to stderr."""
+    services = {}
+    for name in SERVICE_PORTS:
+        url = getattr(args, f"{name}_url") or instance.service_url(name)
+        token = getattr(args, f"{name}_token_file")
+        services[name] = (url, Path(token).expanduser() if token else instance.token_file(name))
+    try:
+        from analysts import mcp_server
+        return mcp_server.run_stdio(services, db_path=instance.db_path, notes_dir=instance.notes_dir)
+    except ImportError:
+        err.write("error: the mcp package is not installed; run: pip install -e '.[mcp]'\n")
+        return 1
+    except SystemExit as e:
+        err.write(f"error: {e}\n")
+        return 1
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="analysts", description=__doc__.split("\n")[0])
+    p.add_argument("--home", default=None, help="data home (default: $ANALYSTS_HOME or ~/.analysts)")
+    p.add_argument("--instance", default=None, help="instance name (default: default)")
+    p.add_argument("--actor", default=None, help="name recorded in the audit (default: the command group)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("settings", help="the person's settings (not for agents)").add_subparsers(dest="sub", required=True)
+    s.add_parser("show")
+    ss = s.add_parser("set")
+    ss.add_argument("name", choices=sorted(SETTINGS))
+    ss.add_argument("value")
+
+    w = sub.add_parser("waker", help="wake politics and the waker process (the person's; not for agents)").add_subparsers(dest="sub", required=True)
+    ru = w.add_parser("rules", help="which events wake which agent profile (no rule = nothing wakes; nothing is shipped)").add_subparsers(dest="sub2", required=True)
+    ra = ru.add_parser("add", help="example, not a recommendation: rules add --topic idea --profile analyst --template user_idea")
+    for f in ("kind", "source", "subject", "topic"):
+        ra.add_argument(f"--{f}", default=None, help=f"match the event's {f} (at least one match field is required)")
+    ra.add_argument("--profile", required=True, choices=sorted(PROFILES))
+    ra.add_argument("--template", required=True, choices=sorted(TEMPLATES))
+    ra.add_argument("--note", default="")
+    ru.add_parser("remove").add_argument("id", type=int)
+    ru.add_parser("list")
+    la = w.add_parser("launcher", help="the command that starts an agent session; the prompt arrives on its stdin (no default)").add_subparsers(dest="sub2", required=True)
+    ls = la.add_parser("set", help="example, not a recommendation: launcher set -- opencode run --agent analyst --model PROVIDER/MODEL (Counsel: --profile counsel, --agent counsel)")
+    ls.add_argument("argv", nargs=argparse.REMAINDER)
+    la.add_parser("show")
+    la.add_parser("clear")
+    for lp in la.choices.values():
+        lp.add_argument("--profile", default="analyst", choices=("analyst", "counsel"), help="which agent's launcher (default analyst; Counsel has its own)")
+    ide = w.add_parser("identity", help="the vendor of the Analyst and the vendor and model of Counsel (the person's declaration; Counsel must differ)").add_subparsers(dest="sub2", required=True)
+    ids = ide.add_parser("set", help="example: identity set --profile counsel --vendor VENDOR --model MODEL")
+    ids.add_argument("--profile", required=True, choices=("analyst", "counsel"))
+    ids.add_argument("--vendor", required=True)
+    ids.add_argument("--model", default=None)
+    ide.add_parser("show")
+    co = w.add_parser("counsel", help="Counsel rounds: frozen versions waiting for a verdict").add_subparsers(dest="sub2", required=True)
+    co.add_parser("rounds")
+    co.add_parser("requeue", help="wake Counsel again for a round whose wake was skipped, abandoned or ended without a verdict").add_argument("id", type=int)
+    le = w.add_parser("lens", help="the person's investment Lens text file, passed in every wake prompt").add_subparsers(dest="sub2", required=True)
+    le.add_parser("set").add_argument("file")
+    le.add_parser("show")
+    le.add_parser("clear")
+    w.add_parser("pause", help="kill switch: while paused every wake is skipped and recorded")
+    w.add_parser("resume")
+    w.add_parser("scan", help="queue today's daily scan (once per UTC day; cron-friendly); the running waker applies the same limits")
+    wa = w.add_parser("audit", help="every wake decision, newest last")
+    wa.add_argument("--limit", type=int, default=50)
+    w.add_parser("status")
+    for name in ("run", "start"):
+        wp = w.add_parser(name, help="run the waker in the foreground" if name == "run" else "run the waker in the background (pidfile, log)")
+        wp.add_argument("--token-file", default=None, help="eventhub consumer token file, scopes read,ack (default <home>/secrets/eventhub.token)")
+        wp.add_argument("--skip-backlog", action="store_true", help="on start, move the cursor to the newest event instead of replaying what was missed")
+    w.add_parser("stop")
+
+    t = sub.add_parser("thesis", help="the Analyst's write path: draft theses").add_subparsers(dest="sub", required=True)
+    for name in ("draft", "revise"):
+        d = t.add_parser(name, help=f"{name} a thesis from JSON on stdin or --file")
+        if name == "revise":
+            d.add_argument("id", type=int)
+        d.add_argument("--file", default=None)
+    t.add_parser("request-counsel").add_argument("id", type=int)
+    for name in ("withdraw", "shelve"):
+        w = t.add_parser(name)
+        w.add_argument("id", type=int)
+        w.add_argument("--note", default="")
+    sh = t.add_parser("show")
+    sh.add_argument("id", type=int)
+    sh.add_argument("--version", type=int, default=None)
+    t.add_parser("list").add_argument("--state", default=None, choices=thesis.STATES)
+
+    c = sub.add_parser("counsel", help="Counsel's verdict").add_subparsers(dest="sub", required=True)
+    r = c.add_parser("record", help="record a verdict (JSON on stdin or --file) for the frozen version and hash")
+    r.add_argument("id", type=int)
+    r.add_argument("--version", type=int, required=True)
+    r.add_argument("--hash", required=True)
+    r.add_argument("--file", default=None)
+
+    o = sub.add_parser("operator", help="present approved plans to the person and record the answer").add_subparsers(dest="sub", required=True)
+    pr = o.add_parser("present", help="show an approved plan (with every Counsel verdict and the stale flag)")
+    pr.add_argument("id", type=int)
+    pr.add_argument("--note", default="")
+    de = o.add_parser("decide", help="record what the person said; the person places any order by hand")
+    de.add_argument("id", type=int)
+    de.add_argument("--decision", required=True, choices=thesis.DECISIONS)
+    de.add_argument("--note", default="")
+    rc = o.add_parser("recheck", help="after checking the plan against current data: still_valid or no_longer_valid (expires it)")
+    rc.add_argument("id", type=int)
+    rc.add_argument("--outcome", required=True, choices=thesis.RECHECK_OUTCOMES)
+    rc.add_argument("--note", default="")
+    o.add_parser("stale", help="plans past proposal_ttl_hours that need a recheck")
+    ex = o.add_parser("expire", help="expire one stale plan")
+    ex.add_argument("id", type=int)
+    ex.add_argument("--note", default="")
+
+    f = sub.add_parser("filing", help="the audited path that copies the outbox to the Registrar (not for the Analyst)").add_subparsers(dest="sub", required=True)
+    f.add_parser("pending")
+    fc = f.add_parser("confirm")
+    fc.add_argument("filing_id", type=int, nargs="?")
+    fc.add_argument("--registrar-ref")
+    fc.add_argument("--receipts-file", help="the Registrar's receipts file; all receipts or none")
+
+    rp = sub.add_parser("report", help="the Analyst's reports").add_subparsers(dest="sub", required=True)
+    sv = rp.add_parser("save", help="body on stdin")
+    sv.add_argument("--kind", required=True)
+    sv.add_argument("--title", required=True)
+    rp.add_parser("list")
+    rp.add_parser("show").add_argument("id", type=int)
+
+    m = sub.add_parser("mcp", help="read-only MCP tool server on stdio (needs the [mcp] extra)")
+    for name in SERVICE_PORTS:
+        m.add_argument(f"--{name}-url", default=None, help=f"{name} base URL (loopback only; default from its port)")
+        m.add_argument(f"--{name}-token-file", default=None, help=f"file with one {name} token (default: <home>/secrets/{name}.token)")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        instance = get_instance(args.instance, args.home)
+    except AnalystsError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    return run(args, instance, Clock(), sys.stdin, sys.stdout, sys.stderr)

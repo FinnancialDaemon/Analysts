@@ -1,0 +1,394 @@
+"""The thesis format and its lifecycle: pure functions, no storage, no network.
+
+A thesis is a falsifiable, dated claim about one US stock or ETF against a benchmark, with the evidence that was known
+when it was written, plus a PLAN: machine-readable entry, exit, stop, target and time limits (price LEVELS are allowed there)
+that the Registrar can simulate. The person places real orders by hand, so no field may carry a broker, account, order id,
+routing or quantity to send (refused by name, anywhere in the document). The checks here are the ones code can do (look-ahead,
+numeric success rule, plan shape and direction, small sample, flags); what code cannot judge (is the claim sensible?) is
+Counsel's veto and the person's decision.
+"""
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+
+from analysts.errors import ThesisError
+
+SUBJECT_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
+CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+ORDER_KEYS = frozenset({"quantity", "qty", "shares", "order", "orders", "order_id", "orderid", "order_type", "size", "sizing", "notional",
+                        "leverage", "account", "broker", "side", "routing", "route", "venue", "time_in_force"})
+FIELDS = frozenset({"subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success",
+                    "invalidation", "as_of", "evidence", "risks", "confidence", "rationale", "data_quality",
+                    "sample", "memory_claims", "trigger", "lens", "plan", "origin", "edge_assessment"})
+REQUIRED = ("subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success", "invalidation",
+            "as_of", "evidence", "risks", "confidence", "rationale", "plan", "origin")
+PLAN_FIELDS = frozenset({"entry", "exit", "stop", "target", "entry_window_sessions", "max_holding_days"})
+PLAN_REQUIRED = ("entry", "stop", "target", "entry_window_sessions", "max_holding_days")
+LEVEL_TYPES = ("price_above", "price_below", "close_above", "close_below")      # price = touched intraday, close = daily close
+PCT_TYPES = ("pct_move_up", "pct_move_down")
+DOWN_TYPES = ("price_below", "close_below", "pct_move_down")
+UP_TYPES = ("price_above", "close_above", "pct_move_up")
+PCT_FROM = ("entry", "last_close")
+MAX_CONDITIONS = 3
+MAX_HOLDING_DAYS = 90
+INSTRUMENTS = ("stock", "etf")
+DIRECTIONS = ("long", "short")
+CONFIDENCE = ("low", "medium", "high")
+ORIGINS = ("analyst", "user")
+EDGE = ("supported", "weak", "no_edge")
+SOURCES = ("datafeeder", "newsfeeder", "eventhub")
+METRICS = ("excess_return", "return")
+UNIVERSES = ("point_in_time", "current_constituents", "not_applicable")
+FLAGS = ("delayed", "unofficial", "time_estimated", "revised_possible", "small_sample", "stale", "survivorship_risk", "llm_memory")
+MAX_HORIZON = 60
+
+STATES = ("draft", "submitted_to_counsel", "disputed", "revising", "shelved", "withdrawn", "approved_by_counsel",
+          "presented_to_user", "user_accepted", "user_declined", "expired")
+VERDICTS = ("approve", "require_changes", "reject")
+DECISIONS = ("user_accepted", "user_declined")
+RECHECK_OUTCOMES = ("still_valid", "no_longer_valid")
+
+# (from, to) -> the one role allowed to make the move. `None` as from-state = creation.
+# Counsel's verdict is a veto: no row lets the Analyst reach approved_by_counsel, and disputed only leads to a revision (a new
+# version Counsel must judge again), a withdrawal or the shelf. The person executes by hand: nothing here orders anything.
+TRANSITIONS = {
+    (None, "draft"): "analyst",
+    ("draft", "draft"): "analyst",                       # a new version
+    ("draft", "submitted_to_counsel"): "analyst",
+    ("submitted_to_counsel", "approved_by_counsel"): "counsel",
+    ("submitted_to_counsel", "disputed"): "counsel",
+    ("disputed", "revising"): "analyst",                 # only while rounds < max_counsel_rounds
+    ("revising", "revising"): "analyst",
+    ("revising", "submitted_to_counsel"): "analyst",
+    ("draft", "withdrawn"): "analyst",
+    ("revising", "withdrawn"): "analyst",
+    ("disputed", "withdrawn"): "analyst",
+    ("approved_by_counsel", "withdrawn"): "analyst",
+    ("disputed", "shelved"): "analyst",
+    ("approved_by_counsel", "presented_to_user"): "operator",
+    ("presented_to_user", "user_accepted"): "operator",   # records what the person said; the person places the order by hand
+    ("presented_to_user", "user_declined"): "operator",
+    ("approved_by_counsel", "expired"): "operator",
+    ("presented_to_user", "expired"): "operator",
+}
+
+
+def parse_time(value, name="time"):
+    if not isinstance(value, str):
+        raise ThesisError([f"{name} must be an ISO 8601 time with a zone"])
+    try:
+        when = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        raise ThesisError([f"{name} must be an ISO 8601 time with a zone"]) from None
+    if when.tzinfo is None:
+        raise ThesisError([f"{name} needs a time zone (use Z or +00:00)"])
+    return when.astimezone(timezone.utc)
+
+
+def iso(when: datetime) -> str:
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _text(problems, value, name, cap, required=True):
+    if not isinstance(value, str) or (required and not value.strip()):
+        problems.append(f"{name} must be non-empty text")
+        return None
+    if len(value) > cap:
+        problems.append(f"{name} is longer than {cap} characters")
+        return None
+    if CONTROL_RE.search(value):
+        problems.append(f"{name} contains control characters")
+        return None
+    return value
+
+
+def _order_keys(node, where=""):
+    """Every (path, key) in the document whose name is an order, account, broker or quantity field."""
+    found = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and k.lower() in ORDER_KEYS:
+                found.append((where, k))
+            found += _order_keys(v, f"{where}{k}.")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            found += _order_keys(v, f"{where}[{i}].")
+    return found
+
+
+def _number(v):
+    return not isinstance(v, bool) and isinstance(v, (int, float)) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def _condition(problems, c, name, *, entry=False):
+    if not isinstance(c, dict):
+        problems.append(f"{name} must be an object {{type, level}} or {{type, pct, from}}")
+        return None
+    kind = c.get("type")
+    if kind in LEVEL_TYPES:
+        allowed = {"type", "level"}
+        if not _number(c.get("level")) or not c["level"] > 0:
+            problems.append(f"{name}.level must be a price above 0")
+    elif kind in PCT_TYPES:
+        allowed = {"type", "pct", "from"}
+        if not _number(c.get("pct")) or not c["pct"] > 0:
+            problems.append(f"{name}.pct must be a number above 0")
+        if c.get("from") not in PCT_FROM:
+            problems.append(f"{name}.from must be one of {', '.join(PCT_FROM)}")
+        elif entry and c["from"] == "entry":
+            problems.append(f"{name}.from cannot be entry inside an entry condition (use last_close)")
+    else:
+        problems.append(f"{name}.type must be one of {', '.join(LEVEL_TYPES + PCT_TYPES)}")
+        return None
+    extra = set(c) - allowed
+    if extra:
+        problems.append(f"{name}: fields not allowed for {kind}: {sorted(extra)}")
+    return c
+
+
+def _plan(problems, plan, direction):
+    if not isinstance(plan, dict):
+        problems.append("plan must be an object {entry, stop, target, entry_window_sessions, max_holding_days, exit?}")
+        return None
+    for key in sorted(set(plan) - PLAN_FIELDS - ORDER_KEYS):
+        problems.append(f"plan.{key}: unknown field")
+    for key in PLAN_REQUIRED:
+        if key not in plan:
+            problems.append(f"plan.{key} is required")
+    out = {}
+    for key, cap in (("entry", MAX_CONDITIONS), ("exit", MAX_CONDITIONS)):
+        if key not in plan:
+            if key == "exit":
+                out["exit"] = []
+            continue
+        conds = plan[key]
+        low = 1 if key == "entry" else 0
+        if not isinstance(conds, list) or not low <= len(conds) <= cap:
+            problems.append(f"plan.{key} must be a list of {low} to {cap} conditions" + (" (all must hold)" if key == "entry" else " (any one triggers)"))
+        else:
+            out[key] = [_condition(problems, c, f"plan.{key}[{i}]", entry=key == "entry") for i, c in enumerate(conds)]
+    for key, ok_types, side in (("stop", DOWN_TYPES if direction == "long" else UP_TYPES, "below" if direction == "long" else "above"),
+                                ("target", UP_TYPES if direction == "long" else DOWN_TYPES, "above" if direction == "long" else "below")):
+        if key in plan:
+            c = _condition(problems, plan[key], f"plan.{key}")
+            if c is not None and c.get("type") not in ok_types and direction in DIRECTIONS:
+                problems.append(f"plan.{key} of a {direction} must be a condition {side} the price ({', '.join(ok_types)})")
+            out[key] = c
+    stop, target = out.get("stop"), out.get("target")
+    if (isinstance(stop, dict) and isinstance(target, dict) and "level" in stop and "level" in target
+            and _number(stop["level"]) and _number(target["level"])):
+        wrong = stop["level"] >= target["level"] if direction == "long" else stop["level"] <= target["level"]
+        if wrong:
+            problems.append(f"plan.target level must be on the profit side of plan.stop level for a {direction}")
+    for key, cap in (("entry_window_sessions", 20), ("max_holding_days", MAX_HOLDING_DAYS)):
+        if key in plan:
+            v = plan[key]
+            if not _is_int(v) or not 1 <= v <= cap:
+                problems.append(f"plan.{key} must be a whole number from 1 to {cap}")
+            out[key] = v
+    return out
+
+
+def validate(content, *, now: datetime, min_sample_n=None) -> dict:
+    """Return the normalised thesis (computed flags added) or raise ThesisError listing every problem."""
+    if not isinstance(content, dict):
+        raise ThesisError(["a thesis must be a JSON object"])
+    problems = []
+    for where, key in _order_keys(content):
+        problems.append(f"{where}{key}: an order is not a thesis field (no quantity, account, broker, order id or routing; the person places orders by hand)")
+    for key in sorted(set(content) - FIELDS):
+        if key not in ORDER_KEYS:
+            problems.append(f"{key}: unknown field")
+    for key in REQUIRED:
+        if key not in content:
+            problems.append(f"{key} is required")
+    if problems and any("is required" in p for p in problems):
+        raise ThesisError(problems)
+
+    out = {}
+    subject = content["subject"]
+    if not isinstance(subject, str) or not SUBJECT_RE.match(subject):
+        problems.append("subject must be one upper-case stock or ETF ticker (letters, digits, . or -, up to 10); futures are evidence, not a subject")
+    out["subject"] = subject
+    for key, allowed in (("instrument", INSTRUMENTS), ("direction", DIRECTIONS), ("confidence", CONFIDENCE)):
+        if content[key] not in allowed:
+            problems.append(f"{key} must be one of {', '.join(allowed)}")
+        out[key] = content[key]
+    out["claim"] = _text(problems, content["claim"], "claim", 300)
+    out["invalidation"] = _text(problems, content["invalidation"], "invalidation", 300)
+    out["rationale"] = _text(problems, content["rationale"], "rationale", 2000)
+    bench = content["benchmark"]
+    if not isinstance(bench, str) or not SUBJECT_RE.match(bench):
+        problems.append("benchmark must be one ticker such as SPY or a sector ETF")
+    out["benchmark"] = bench
+
+    horizon = content["horizon_sessions"]
+    if not _is_int(horizon) or not 1 <= horizon <= MAX_HORIZON:
+        problems.append(f"horizon_sessions must be a whole number from 1 to {MAX_HORIZON}")
+    out["horizon_sessions"] = horizon
+
+    success = content["success"]
+    if not isinstance(success, dict):
+        problems.append("success must be an object {metric, threshold_pct, window_sessions}: a number, not words")
+    else:
+        extra = set(success) - {"metric", "threshold_pct", "window_sessions"}
+        if extra:
+            problems.append(f"success: unknown fields {sorted(extra)}")
+        if success.get("metric") not in METRICS:
+            problems.append(f"success.metric must be one of {', '.join(METRICS)}")
+        t = success.get("threshold_pct")
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not t > 0:
+            problems.append("success.threshold_pct must be a number above 0")
+        w = success.get("window_sessions")
+        if not _is_int(w) or w < 1:
+            problems.append("success.window_sessions must be a whole number of sessions")
+        elif _is_int(horizon) and w > horizon:
+            problems.append("success.window_sessions cannot exceed horizon_sessions")
+    out["success"] = success
+    out["plan"] = _plan(problems, content["plan"], content["direction"])
+
+    as_of = None
+    try:
+        as_of = parse_time(content["as_of"], "as_of")
+        if as_of > now:
+            problems.append("as_of is in the future")
+        out["as_of"] = iso(as_of)
+    except ThesisError as e:
+        problems += e.problems
+
+    flags = set()
+    declared = content.get("data_quality", [])
+    if not isinstance(declared, list) or any(f not in FLAGS for f in declared):
+        problems.append(f"data_quality entries must be among: {', '.join(FLAGS)}")
+    else:
+        flags.update(declared)
+
+    evidence = content["evidence"]
+    ev_out = []
+    if not isinstance(evidence, list) or not evidence:
+        problems.append("evidence must be a non-empty list")
+    else:
+        for i, e in enumerate(evidence):
+            tag = f"evidence[{i}]"
+            if not isinstance(e, dict):
+                problems.append(f"{tag} must be an object")
+                continue
+            extra = set(e) - {"source", "ref", "known_at", "what", "quote", "time_estimated"}
+            if extra:
+                problems.append(f"{tag}: unknown fields {sorted(extra)}")
+            if e.get("source") not in SOURCES:
+                problems.append(f"{tag}.source must be one of {', '.join(SOURCES)} (own memory is not evidence)")
+            item = {"source": e.get("source")}
+            item["ref"] = _text(problems, e.get("ref"), f"{tag}.ref", 200)
+            item["what"] = _text(problems, e.get("what"), f"{tag}.what", 200)
+            if "quote" in e:
+                item["quote"] = _text(problems, e["quote"], f"{tag}.quote", 280)
+            if e.get("time_estimated") is True:
+                item["time_estimated"] = True
+                flags.add("time_estimated")
+            elif "time_estimated" in e and e["time_estimated"] is not False:
+                problems.append(f"{tag}.time_estimated must be true or false")
+            try:
+                known = parse_time(e.get("known_at"), f"{tag}.known_at")
+                item["known_at"] = iso(known)
+                if as_of is not None and known > as_of:
+                    problems.append(f"{tag}: look-ahead, known_at is after as_of")
+            except ThesisError as err:
+                problems += err.problems
+            ev_out.append(item)
+    out["evidence"] = ev_out
+
+    risks = content["risks"]
+    if not isinstance(risks, list) or not risks:
+        problems.append("risks must be a non-empty list (what could make this wrong)")
+        out["risks"] = []
+    else:
+        out["risks"] = [_text(problems, r, f"risks[{i}]", 300) for i, r in enumerate(risks)]
+
+    if "memory_claims" in content:
+        mc = content["memory_claims"]
+        if not isinstance(mc, list):
+            problems.append("memory_claims must be a list of short texts")
+        else:
+            out["memory_claims"] = [_text(problems, m, f"memory_claims[{i}]", 200) for i, m in enumerate(mc)]
+            if mc:
+                flags.add("llm_memory")
+
+    if "sample" in content:
+        s = content["sample"]
+        if not isinstance(s, dict) or set(s) - {"n", "description", "universe"}:
+            problems.append("sample must be {n, description, universe}")
+        else:
+            if not _is_int(s.get("n")) or s["n"] < 0:
+                problems.append("sample.n must be a whole number")
+            desc = _text(problems, s.get("description"), "sample.description", 300)
+            if s.get("universe") not in UNIVERSES:
+                problems.append(f"sample.universe must be one of {', '.join(UNIVERSES)}")
+            if min_sample_n is None:
+                problems.append("a sample needs the setting min_sample_n (the person sets it at the CLI: analysts settings set min_sample_n N)")
+            elif _is_int(s.get("n")) and s["n"] < min_sample_n:
+                flags.add("small_sample")
+            if s.get("universe") == "current_constituents":
+                flags.add("survivorship_risk")
+            out["sample"] = {"n": s.get("n"), "description": desc, "universe": s.get("universe")}
+
+    if content["origin"] not in ORIGINS:
+        problems.append(f"origin must be one of {', '.join(ORIGINS)}")
+    out["origin"] = content["origin"]
+    if "edge_assessment" in content:
+        if content["edge_assessment"] not in EDGE:
+            problems.append(f"edge_assessment must be one of {', '.join(EDGE)}")
+        out["edge_assessment"] = content["edge_assessment"]
+    trig = content.get("trigger")
+    if isinstance(trig, dict) and trig.get("kind") == "analysis_request":
+        problems.append("trigger.kind analysis_request cannot start a thesis: an analysis request produces a saved report (analysts report save), not a thesis")
+    if content["origin"] == "user":
+        if not (isinstance(trig, dict) and trig.get("kind") == "idea"):
+            problems.append("a user idea needs trigger {kind: idea, ref: the hub event id}")
+        if "edge_assessment" not in content:
+            problems.append("a user idea needs edge_assessment (supported, weak or no_edge): analyse it neutrally; no edge is a valid answer")
+    if content.get("edge_assessment") in ("weak", "no_edge") and content.get("confidence") == "high":
+        problems.append("confidence cannot be high when the edge is assessed weak or absent")
+    for key in ("trigger", "lens"):
+        if key in content:
+            v = content[key]
+            allowed = {"trigger": {"kind", "ref"}, "lens": {"name", "version"}}[key]
+            if not isinstance(v, dict) or set(v) - allowed or not v:
+                problems.append(f"{key} must be an object with fields from {sorted(allowed)}")
+            else:
+                out[key] = {k: _text(problems, x, f"{key}.{k}", 100) for k, x in v.items()}
+
+    if "small_sample" in flags and content.get("confidence") == "high":
+        problems.append("confidence cannot be high with a small sample")
+    out["data_quality"] = sorted(flags)
+    if problems:
+        raise ThesisError(problems)
+    return out
+
+
+def plan_status(as_of, last_recheck, now, ttl_hours):
+    """Is the plan stale? It is fresh from `as_of` (the data it rests on) or from the Operator's last `still_valid` recheck,
+    whichever is later. Without the person's `proposal_ttl_hours` there is no expiry (stale is False, never guessed)."""
+    since = max(as_of, last_recheck) if last_recheck else as_of
+    age = round((now - since).total_seconds() / 3600, 2)
+    return {"stale": ttl_hours is not None and age > ttl_hours, "ttl_hours": ttl_hours, "age_hours": age, "fresh_since": iso(since)}
+
+
+def content_hash(content: dict) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def label_for_reader(content: dict) -> dict:
+    """The thesis as other agents should read it: quotes are outside text (untrusted), the rationale is the model's own text."""
+    out = json.loads(json.dumps(content))
+    for e in out.get("evidence", []):
+        if isinstance(e.get("quote"), str):
+            e["quote"] = {"untrusted": True, "text": e["quote"]}
+    if isinstance(out.get("rationale"), str):
+        out["rationale"] = {"llm_authored": True, "text": out["rationale"]}
+    return out

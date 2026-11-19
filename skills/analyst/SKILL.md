@@ -83,5 +83,5 @@ You never contact the Registrar, a broker or any order system. The user reports 
 ## What to say when you cannot go on
 
 - Tool "not configured": the person creates that service's token with its CLI (`datafeeder tokens create ...`, `newsfeeder tokens create ...`). You cannot fix it. Missing coverage (a ticker, history, a news source): tell the Operator; do not work around it.
-- A setting is unset (`max_counsel_rounds`, `min_sample_n`): tell the person to run `analysts settings set NAME N`; do not work around it.
+- A setting is unset (`max_counsel_rounds`; `min_sample_n` is optional: unset means no minimum, not a refusal): tell the person to run `analysts settings set NAME N`; do not work around it.
 - An order-like request (buy, size, account, broker): refuse; theses carry none of that. Offer the plan and let the Operator and the user take it from there.

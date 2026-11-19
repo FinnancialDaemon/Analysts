@@ -126,9 +126,24 @@ def test_small_sample_is_flagged_automatically_and_blocks_high_confidence(valid)
     assert "confidence" in problems(valid, min_sample_n=30)
 
 
-def test_a_sample_without_a_configured_minimum_is_refused(valid):
-    valid["sample"] = {"n": 500, "description": "d", "universe": "point_in_time"}
-    assert "min_sample_n" in problems(valid, min_sample_n=None)
+def test_a_sample_without_a_configured_minimum_is_accepted_and_marked(valid):
+    valid["sample"] = {"n": 5, "description": "d", "universe": "point_in_time"}
+    out = check(valid, min_sample_n=None)
+    assert "no_min_sample" in out["data_quality"]
+    assert "small_sample" not in out["data_quality"]
+    assert out["sample"]["n"] == 5
+    valid["confidence"] = "high"
+    assert "no_min_sample" in check(valid, min_sample_n=None)["data_quality"]     # high is allowed: no threshold to breach
+
+
+def test_an_unset_minimum_still_checks_the_sample_structure(valid):
+    valid["sample"] = {"n": -1, "description": "d", "universe": "point_in_time"}
+    assert "sample.n" in problems(valid, min_sample_n=None)
+
+
+def test_a_set_minimum_does_not_add_the_marker(valid):
+    valid["sample"] = {"n": 5, "description": "d", "universe": "point_in_time"}
+    assert "no_min_sample" not in check(valid, min_sample_n=30)["data_quality"]
 
 
 def test_a_large_sample_is_not_flagged(valid):

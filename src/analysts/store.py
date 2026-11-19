@@ -44,7 +44,7 @@ APPEND_ONLY = WAKER_APPEND_ONLY + ("theses", "versions", "transitions", "verdict
 # Settings are the person's politics: no default is adopted. name -> (minimum, what an unset value means)
 SETTINGS = {
     "max_counsel_rounds": (1, "unset: after a dispute the Analyst cannot revise or ask again; it can only shelve or withdraw (the user chose 2)"),
-    "min_sample_n": (1, "unset: a thesis that claims a historical sample is refused"),
+    "min_sample_n": (1, "unset: no minimum sample size is applied; a thesis with a sample is accepted and marked no_min_sample"),
     "proposal_ttl_hours": (1, "unset: plans never go stale; set: a plan older than this (from its as_of or the last still_valid recheck) is flagged stale"),
     "max_drafts_per_day": (1, "unset: no daily cap on new theses (a runaway loop is not stopped here)"),
     "max_daily_cost_usd": (1, "unset: the waker wakes nothing (it enforces this cap on launches: launches today x wake_cost_cents must stay within it)"),

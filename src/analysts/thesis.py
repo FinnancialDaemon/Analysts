@@ -40,7 +40,7 @@ EDGE = ("supported", "weak", "no_edge")
 SOURCES = ("datafeeder", "newsfeeder", "eventhub")
 METRICS = ("excess_return", "return")
 UNIVERSES = ("point_in_time", "current_constituents", "not_applicable")
-FLAGS = ("delayed", "unofficial", "time_estimated", "revised_possible", "small_sample", "stale", "survivorship_risk", "llm_memory")
+FLAGS = ("delayed", "unofficial", "time_estimated", "revised_possible", "small_sample", "stale", "survivorship_risk", "llm_memory", "no_min_sample")
 MAX_HORIZON = 60
 
 STATES = ("draft", "submitted_to_counsel", "disputed", "revising", "shelved", "withdrawn", "approved_by_counsel",
@@ -330,7 +330,7 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
             if s.get("universe") not in UNIVERSES:
                 problems.append(f"sample.universe must be one of {', '.join(UNIVERSES)}")
             if min_sample_n is None:
-                problems.append("a sample needs the setting min_sample_n (the person sets it at the CLI: analysts settings set min_sample_n N)")
+                flags.add("no_min_sample")      # the person set no minimum sample size: none was applied (mechanism, not politics)
             elif _is_int(s.get("n")) and s["n"] < min_sample_n:
                 flags.add("small_sample")
             if s.get("universe") == "current_constituents":

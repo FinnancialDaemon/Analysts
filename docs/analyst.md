@@ -76,7 +76,7 @@ A thesis is **a falsifiable, dated claim about one US stock or ETF against a ben
 | `risks[]` (at least 1) | What could make it wrong |
 | `confidence` | `low`/`medium`/`high`: the model's label, not a probability. `high` is refused with a small sample or a weak/absent edge |
 | `edge_assessment` | `supported`/`weak`/`no_edge`. Required for a user idea (neutrality guard) |
-| `sample?`, `memory_claims[]?`, `data_quality[]`, `trigger?`, `lens?` | As before: computed flags `small_sample`, `survivorship_risk`, `time_estimated`, `llm_memory`; declarable `delayed`, `unofficial`, `revised_possible`, `stale` |
+| `sample?`, `memory_claims[]?`, `data_quality[]`, `trigger?`, `lens?` | As before: computed flags `small_sample`, `no_min_sample`, `survivorship_risk`, `time_estimated`, `llm_memory`; declarable `delayed`, `unofficial`, `revised_possible`, `stale` |
 
 **Refused by name, anywhere in the document (plan included):** quantity, qty, shares, size, sizing, notional, leverage, order, orders, order_id, order_type, account, broker, side, routing, route, venue, time_in_force. The old rule that refused price fields by name is **relaxed**: price LEVELS inside plan conditions are allowed (they are the plan); a top-level `price`, `stop` or `target` is simply an unknown field.
 
@@ -185,7 +185,7 @@ Decided by the user (2026-11-10): the waker passes the Lens IN THE PROMPT (a tex
 | **Revised prices** | `get_bars` with `asof`; `get_adjustments`; flag `revised_possible` | tool use, skill |
 | **Survivorship** | `sample.universe`; `current_constituents` sets `survivorship_risk` | code, skill |
 | **Vague labels** | numeric `success`; the plan's conditions are typed, with numbers, direction-checked (a long's stop must be below, target above, levels ordered) | code, Counsel |
-| **Small samples** | `sample.n` below `min_sample_n` sets `small_sample` and forbids `high`; a sample without the setting is refused | code |
+| **Small samples** | `sample.n` below `min_sample_n` sets `small_sample` and forbids `high`; with the setting unset no minimum is applied and the thesis is marked `no_min_sample` (visible to Counsel and the person) | code |
 | **LLM memory** | sources are only the three services; remembered claims go in `memory_claims` (`llm_memory`); only forward testing counts | code, skill, process |
 | **Untrusted outside text** | marked `untrusted`; quotes capped and re-labelled; rationale `llm_authored`; user notes and messages `user_authored`; no text chooses a tool, ticker or limit; no order, account, broker, order-id, routing or quantity field exists | MCP server, store, skills |
 | **Confirmation bias / flattery** | `risks`, `invalidation` required; `edge_assessment` required for user ideas; weak edge forbids `high`; Counsel's veto equal for all origins | code, skill, Counsel |

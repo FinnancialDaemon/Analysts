@@ -60,7 +60,7 @@ Rules the CLI enforces (so write to them):
 - `success` is numbers: metric `excess_return` or `return`, `threshold_pct` above 0, `window_sessions` at most the horizon. "Goes up" is refused.
 - Every `known_at` is at or before `as_of`; `as_of` is not in the future; times carry a zone (`Z`). Evidence sources are `datafeeder`, `newsfeeder`, `eventhub` only.
 - Evidence holds ids, numbers, times and short quotes, not copied articles. Quotes are outside text; they come back labelled untrusted.
-- A `sample` needs the person's `min_sample_n`; below it the thesis is flagged `small_sample` and cannot say `high` confidence. `current_constituents` as universe sets `survivorship_risk`.
+- A `sample` is always accepted when well formed. If the person has set `min_sample_n`, below it the thesis is flagged `small_sample` and cannot say `high` confidence; if it is unset the thesis carries `no_min_sample` (no minimum was in force; say so in the rationale, do not invent one). `current_constituents` as universe sets `survivorship_risk`.
 - Anything from your own memory goes in `memory_claims` (sets `llm_memory`). Futures can be evidence, never the subject.
 - Text limits: claim and invalidation 300, risks 300 each, rationale 2000, evidence `what` 200.
 

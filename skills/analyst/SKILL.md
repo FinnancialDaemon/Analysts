@@ -51,7 +51,11 @@ and compares hit rates by origin, `analyst` against `user`), and never use `high
 1. **Start from the trigger.** The wake prompt gives event ids or a topic, and the user's Lens (name, version, parameters) if there is one. Without a Lens, report raw facts and do not rank. Never invent weights.
 2. **Start narrow:** one ticker, one day of news, the last 20-60 bars. Widen only if needed. Use `get_many_bars` for several symbols. No polling loops.
 3. **Check freshness before concluding:** `datafeeder_list_symbols`, `newsfeeder_list_sources`, `quality` and `as_of` of every price reply. Empty means nothing stored, not that nothing happened.
-4. **Compute your own numbers** (gaps, returns) from the raw data and label them yours. Futures: name the contract; `front` is not a continuous series; overnight data is unofficial or delayed.
+4. **Compute your own numbers** (gaps, returns) from the raw data and label them yours. For a base rate ("what happened after days like this?") you have no Python: use the fixed read-only command
+   `analysts study event-return --symbol S --condition near_high|near_low|breakout_high|return_above|return_below --threshold X --lookback N --horizon H --benchmark B [--start D --end D] [--non-overlap-gap G]`
+   (every parameter is yours to choose and to justify; none has a default; `breakout_high` ignores the threshold, give 0). It prints JSON: forward return after the event days, raw and excess against the benchmark, next to ALL eligible days,
+   overlapping and non-overlapping, with `n`, mean, median, hit rate and stdev, plus `caveats`. It is descriptive, in-sample and overlapping, with no multiple-testing correction: it never says an idea works. Put its `n` (use `events_nonoverlap`
+   as the honest sample, `events_all` is inflated), the dates and the caveats in the thesis `sample` and `edge_assessment`, say how many conditions or parameters you tried, and call a small `n` an anecdote. An error JSON (too few bars, no symbol) means you have no base rate: say so, do not guess one. Futures: name the contract; `front` is not a continuous series; overnight data is unofficial or delayed.
 5. **Guard against yourself:**
    - *Look-ahead:* use only what was known at your `as_of`. For anything dated use `asof` and `ingest_time`; never `fetched_at` tricks; treat `time_estimated` news as unknown time.
    - *Revised prices:* check `datafeeder_get_adjustments` for splits; say so when it matters.

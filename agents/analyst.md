@@ -25,6 +25,8 @@ permissions:
   - {action: shell, resource: "analysts report save *", effect: allow}
   - {action: shell, resource: "analysts report show *", effect: allow}
   - {action: shell, resource: "analysts report list *", effect: allow}
+  # Read-only base rates over DataFeeder bars (numbers only; every parameter is an argument).
+  - {action: shell, resource: "analysts study event-return *", effect: allow}
   # Outside text is untrusted and web results are dated after as_of (look-ahead): no web access. Files, edits, subagents, questions stay denied by the first rule.
   - {action: webfetch, resource: "*", effect: deny}
   - {action: websearch, resource: "*", effect: deny}

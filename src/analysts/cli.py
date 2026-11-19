@@ -19,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import thesis
+from analysts import study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -33,7 +33,8 @@ from analysts.waker_store import PROFILES, TEMPLATES
 # The variable is a label set by the launcher, not authentication: an agent with a free shell could unset it, which is why the host's
 # allow-list must also hold (docs/analyst.md section 6).
 PROFILE_GROUPS = {
-    "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "mcp": None},
+    "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "study": {"event-return"},
+                "mcp": None},
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "mcp": None},
 }
 
@@ -78,6 +79,8 @@ def run(args, instance, clock, stdin, out, err):
         _profile_gate(args)
         if args.cmd == "mcp":
             return _mcp(args, instance, err)
+        if args.cmd == "study":
+            return _study(args, instance, out, err)
         store = AnalystStore(instance.db_path, clock)
         try:
             if args.cmd == "waker":
@@ -183,6 +186,18 @@ def _dispatch(args, store, stdin, out):
             _emit(out, {"reports": store.list_reports()})
         return 0
     raise AnalystsError(f"unknown command {cmd}")
+
+
+def _study(args, instance, out, err):
+    """Read-only event study over DataFeeder bars; an error is JSON on stdout (and a line on stderr) with exit 1."""
+    try:
+        _emit(out, study.run(instance, symbol=args.symbol, condition=args.condition, threshold=args.threshold, lookback=args.lookback, horizon=args.horizon,
+                             benchmark=args.benchmark, start=args.start, end=args.end, gap=args.non_overlap_gap))
+        return 0
+    except AnalystsError as e:
+        _emit(out, {"error": str(e)})
+        err.write(f"error: {e}\n")
+        return 1
 
 
 def _waker(args, instance, store, clock, out, err):
@@ -421,6 +436,19 @@ def build_parser():
     sv.add_argument("--title", required=True)
     rp.add_parser("list")
     rp.add_parser("show").add_argument("id", type=int)
+
+    st = sub.add_parser("study", help="read-only event studies over DataFeeder bars (numbers only)").add_subparsers(dest="sub", required=True)
+    ev = st.add_parser("event-return", help="forward-return base rate after days meeting a condition, against all eligible days; every parameter is required "
+                       "(example, not a recommendation: --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY)")
+    ev.add_argument("--symbol", required=True)
+    ev.add_argument("--condition", required=True, choices=study.CONDITIONS)
+    ev.add_argument("--threshold", required=True, type=float, help="near_high/near_low: fraction (0.02 = within 2 percent); return_above/below: return fraction; breakout_high: ignored, give 0")
+    ev.add_argument("--lookback", required=True, type=int, help="N sessions (1-504)")
+    ev.add_argument("--horizon", required=True, type=int, help="H forward sessions (1-252)")
+    ev.add_argument("--benchmark", required=True)
+    ev.add_argument("--start", default=None, help="YYYY-MM-DD, first bar to read")
+    ev.add_argument("--end", default=None, help="YYYY-MM-DD, last bar to read")
+    ev.add_argument("--non-overlap-gap", type=int, default=None, help="minimum sessions between kept events (default: the horizon)")
 
     m = sub.add_parser("mcp", help="read-only MCP tool server on stdio (needs the [mcp] extra)")
     for name in SERVICE_PORTS:

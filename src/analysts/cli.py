@@ -7,6 +7,7 @@
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set                                                                       (politics; never allow-listed for an agent)
     idea     : idea submit|show|list                                                                   (the person's own ideas to the hub; no wake profile may run it)
+    radar    : radar run|show|scoreboard|digest|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     agents   : mcp                                                                                     (read-only tools, optional extra)
@@ -20,7 +21,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import idea, study, thesis
+from analysts import idea, radar, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -84,6 +85,8 @@ def run(args, instance, clock, stdin, out, err):
             return _study(args, instance, out, err)
         if args.cmd == "idea":
             return idea.run(args, instance, clock, out, err)
+        if args.cmd == "radar":
+            return radar.run(args, instance, clock, stdin, out, err)
         store = AnalystStore(instance.db_path, clock)
         try:
             if args.cmd == "waker":
@@ -463,6 +466,22 @@ def build_parser():
     ev.add_argument("--start", default=None, help="YYYY-MM-DD, first bar to read")
     ev.add_argument("--end", default=None, help="YYYY-MM-DD, last bar to read")
     ev.add_argument("--non-overlap-gap", type=int, default=None, help="minimum sessions between kept events (default: the horizon)")
+
+    rd = sub.add_parser("radar", help="the sector radar: versioned profile, daily log, scoreboard, digest (pure code, the person's group)").add_subparsers(dest="sub", required=True)
+    for nm, hp in (("run", "compute the radar for an as_of date from DataFeeder bars and append it to the log"), ("show", "the logged table (no feeder call)"),
+                   ("scoreboard", "forward excess return of the top sector vs all sectors vs a seeded random control, with the edge line"),
+                   ("digest", "plain-text summary of the latest logged table and the scoreboard (no wake, no notification)")):
+        r = rd.add_parser(nm, help=hp)
+        if nm != "scoreboard":
+            r.add_argument("--as-of", default=None, dest="as_of", help="YYYY-MM-DD (run: default today UTC, bars after it are never used; show/digest: default the latest logged)")
+        r.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")
+    rp2 = rd.add_parser("profile", help="the versioned, hashed radar profile in analysts.db (all numbers are yours; nothing is adopted by default)").add_subparsers(dest="sub2", required=True)
+    rp2.add_parser("seed-example", help="store AND adopt the labelled example profile (example, not a recommendation); explicit only")
+    ps = rp2.add_parser("set", help="store a profile as a new version (JSON on stdin or --file) and adopt it")
+    ps.add_argument("--file", default=None)
+    rp2.add_parser("use", help="adopt an existing version").add_argument("version")
+    rp2.add_parser("show").add_argument("--version", default=None)
+    rp2.add_parser("list")
 
     m = sub.add_parser("mcp", help="read-only MCP tool server on stdio (needs the [mcp] extra)")
     for name in SERVICE_PORTS:

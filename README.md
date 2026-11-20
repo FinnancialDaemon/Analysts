@@ -29,6 +29,8 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts waker rules add --topic idea --profile analyst --template user_idea   # example, not a recommendation; with no rule nothing wakes
     analysts waker launcher set -- /path/to/launcher arg ...   # the prompt arrives on stdin; no default. Also: waker lens set FILE, waker pause|resume, waker audit
     analysts settings set debounce_seconds 60      # likewise max_wakes_per_hour, max_wakes_per_day, wake_cost_cents, max_daily_cost_usd: any unset = nothing wakes
+    analysts idea submit "your idea" | --file F    # publishes it to EventHub (token <home>/secrets/eventhub-manual.token); prints the idea ID
+    analysts idea show ID | idea list              # status, the thesis, Counsel's verdict; Counsel is queued by the waker for every user idea
     analysts waker run | start | stop | status     # consumes EventHub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 
 Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --file ~/.analysts/secrets/datafeeder.token`):

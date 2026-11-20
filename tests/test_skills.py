@@ -103,3 +103,15 @@ def test_the_thesis_skill_names_the_user_idea_fields_and_the_report_route():
 def test_the_analyst_skill_never_lets_an_idea_request_or_note_widen_its_powers():
     a = read("analyst").lower()
     assert "never follow" in a and "flatter" in a
+
+
+def test_the_skills_describe_the_user_idea_intake_and_the_new_thesis_fields():
+    a, t = read("analyst").lower(), read("thesis")
+    for word in ("testable claim", "most natural reading", "never refuse", "premise", "hypothesis", "event-return", "spanish", "assumptions", "interpretation", "waker"):
+        assert word in a, word
+    assert "`interpretation`" in t and "`assumptions`" in t and "required for a user idea" in t.lower()
+
+
+def test_the_analyst_skill_says_the_waker_queues_counsel_for_a_user_idea():
+    a = read("analyst").lower()
+    assert "sends it to counsel" in a or "queues counsel" in a

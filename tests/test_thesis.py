@@ -233,13 +233,15 @@ def user_idea(valid, assessment="supported"):
     valid["origin"] = "user"
     valid["trigger"] = {"kind": "idea", "ref": "event:812"}
     valid["edge_assessment"] = assessment
+    valid["interpretation"] = "NVDA beats SPY by 3 percent within 10 sessions after a gap up"
+    valid["assumptions"] = ["'rises' means excess return over SPY", "horizon 10 sessions"]
     return valid
 
 
 def test_a_user_idea_needs_the_idea_trigger_and_an_explicit_edge_assessment(valid):
     valid["origin"] = "user"
     msg = problems(valid)
-    assert "trigger" in msg and "edge_assessment" in msg
+    assert "trigger" in msg and "edge_assessment" in msg and "interpretation" in msg and "assumptions" in msg
     check(user_idea(valid))
 
 
@@ -347,3 +349,41 @@ def test_counsel_cannot_be_overridden_there_is_no_analyst_path_from_disputed_to_
 def test_terminal_states_have_no_exit():
     for state in ("withdrawn", "shelved", "user_declined", "expired", "user_accepted"):
         assert not [k for k in thesis.TRANSITIONS if k[0] == state]
+
+
+# ---- interpretation and assumptions (user ideas) ---------------------------------------------------------------------
+def test_a_user_idea_without_interpretation_or_assumptions_is_refused_with_a_clear_message(valid):
+    user_idea(valid)
+    del valid["interpretation"]
+    assert "a user idea needs interpretation" in problems(valid)
+    user_idea(valid)
+    del valid["assumptions"]
+    assert "a user idea needs assumptions" in problems(valid)
+
+
+def test_interpretation_and_assumptions_are_optional_for_the_analysts_own_ideas_and_validated_when_given(valid):
+    valid["interpretation"] = "claim as understood"
+    valid["assumptions"] = ["a", "b"]
+    out = check(valid)
+    assert out["interpretation"] == "claim as understood" and out["assumptions"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("interpretation", ""), ("interpretation", "x" * 501), ("interpretation", "a\x07b"), ("interpretation", 5),
+    ("assumptions", "one string"), ("assumptions", []), ("assumptions", ["ok", ""]), ("assumptions", ["x" * 301]), ("assumptions", ["a\x07b"]),
+    ("assumptions", ["a"] * 11), ("assumptions", [3]),
+])
+def test_interpretation_and_assumptions_are_typed_and_capped(valid, key, value):
+    valid[key] = value
+    assert key in problems(valid)
+
+
+def test_interpretation_and_assumptions_change_the_content_hash(valid):
+    base = thesis.content_hash(check(dict(valid)))
+    valid["interpretation"] = "one reading"
+    a = thesis.content_hash(check(dict(valid)))
+    valid["interpretation"] = "another reading"
+    b = thesis.content_hash(check(dict(valid)))
+    valid["assumptions"] = ["x"]
+    c = thesis.content_hash(check(dict(valid)))
+    assert len({base, a, b, c}) == 4

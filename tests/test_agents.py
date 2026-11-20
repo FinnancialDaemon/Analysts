@@ -200,3 +200,16 @@ def test_skills_are_loadable_by_opencode_directory_form():
         name = re.search(r"^name: (.+)$", head, re.M).group(1)
         assert name == sk == d.name and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) and len(name) <= 64
         assert re.search(r"^description: .{20,}", head, re.M)
+
+
+def test_counsel_names_the_sample_flags_and_checks_the_user_idea_intake():
+    body = load("counsel")["body"]
+    assert "`no_min_sample`" in body and "`small_sample`" in body
+    assert "no `sample` block" in body
+    for word in ("interpretation", "assumptions", "premise"):
+        assert word in body, word
+
+
+def test_the_analyst_agent_restates_the_user_idea_and_treats_it_as_a_hypothesis():
+    body = load("analyst")["body"].lower()
+    assert "hypothesis" in body and "premise" in body and "never refuse" in body

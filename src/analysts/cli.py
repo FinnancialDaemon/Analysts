@@ -6,6 +6,7 @@
                                                                                                         the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set                                                                       (politics; never allow-listed for an agent)
+    idea     : idea submit|show|list                                                                   (the person's own ideas to the hub; no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     agents   : mcp                                                                                     (read-only tools, optional extra)
@@ -19,7 +20,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import study, thesis
+from analysts import idea, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -81,6 +82,8 @@ def run(args, instance, clock, stdin, out, err):
             return _mcp(args, instance, err)
         if args.cmd == "study":
             return _study(args, instance, out, err)
+        if args.cmd == "idea":
+            return idea.run(args, instance, clock, out, err)
         store = AnalystStore(instance.db_path, clock)
         try:
             if args.cmd == "waker":
@@ -340,6 +343,15 @@ def build_parser():
     ss = s.add_parser("set")
     ss.add_argument("name", choices=sorted(SETTINGS))
     ss.add_argument("value")
+
+    ia = sub.add_parser("idea", help="the person's ideas: submit to the hub, show the result (not for agents)").add_subparsers(dest="sub", required=True)
+    isub = ia.add_parser("submit", help="send an idea (text or --file) to EventHub; prints the idea ID")
+    isub.add_argument("text", nargs="?", default=None)
+    isub.add_argument("--file", default=None, help="read the idea from a file (saved as a note, up to 20000 characters)")
+    isub.add_argument("--subject", default=None, help="a ticker or short label")
+    isub.add_argument("--token-file", default=None, help="publish-scope token (default: <home>/secrets/eventhub-manual.token)")
+    ia.add_parser("show", help="status, linked theses and Counsel verdicts of one idea").add_argument("ref")
+    ia.add_parser("list", help="ideas known locally").add_argument("--limit", type=int, default=50)
 
     w = sub.add_parser("waker", help="wake politics and the waker process (the person's; not for agents)").add_subparsers(dest="sub", required=True)
     ru = w.add_parser("rules", help="which events wake which agent profile (no rule = nothing wakes; nothing is shipped)").add_subparsers(dest="sub2", required=True)

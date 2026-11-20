@@ -421,6 +421,8 @@ def user_idea(valid, assessment="weak"):
     valid["origin"] = "user"
     valid["trigger"] = {"kind": "idea", "ref": "event:812"}
     valid["edge_assessment"] = assessment
+    valid["interpretation"] = "the idea restated as a testable claim"
+    valid["assumptions"] = ["horizon as in the claim"]
     return valid
 
 

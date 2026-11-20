@@ -20,7 +20,7 @@ ORDER_KEYS = frozenset({"quantity", "qty", "shares", "order", "orders", "order_i
                         "leverage", "account", "broker", "side", "routing", "route", "venue", "time_in_force"})
 FIELDS = frozenset({"subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success",
                     "invalidation", "as_of", "evidence", "risks", "confidence", "rationale", "data_quality",
-                    "sample", "memory_claims", "trigger", "lens", "plan", "origin", "edge_assessment"})
+                    "sample", "memory_claims", "trigger", "lens", "plan", "origin", "edge_assessment", "interpretation", "assumptions"})
 REQUIRED = ("subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success", "invalidation",
             "as_of", "evidence", "risks", "confidence", "rationale", "plan", "origin")
 PLAN_FIELDS = frozenset({"entry", "exit", "stop", "target", "entry_window_sessions", "max_holding_days"})
@@ -42,6 +42,7 @@ METRICS = ("excess_return", "return")
 UNIVERSES = ("point_in_time", "current_constituents", "not_applicable")
 FLAGS = ("delayed", "unofficial", "time_estimated", "revised_possible", "small_sample", "stale", "survivorship_risk", "llm_memory", "no_min_sample")
 MAX_HORIZON = 60
+MAX_ASSUMPTIONS = 10
 
 STATES = ("draft", "submitted_to_counsel", "disputed", "revising", "shelved", "withdrawn", "approved_by_counsel",
           "presented_to_user", "user_accepted", "user_declined", "expired")
@@ -319,6 +320,15 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
             if mc:
                 flags.add("llm_memory")
 
+    if "interpretation" in content:
+        out["interpretation"] = _text(problems, content["interpretation"], "interpretation", 500)
+    if "assumptions" in content:
+        a = content["assumptions"]
+        if not isinstance(a, list) or not a or len(a) > MAX_ASSUMPTIONS:
+            problems.append(f"assumptions must be a list of 1 to {MAX_ASSUMPTIONS} short texts")
+        else:
+            out["assumptions"] = [_text(problems, x, f"assumptions[{i}]", 300) for i, x in enumerate(a)]
+
     if "sample" in content:
         s = content["sample"]
         if not isinstance(s, dict) or set(s) - {"n", "description", "universe"}:
@@ -352,6 +362,10 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
             problems.append("a user idea needs trigger {kind: idea, ref: the hub event id}")
         if "edge_assessment" not in content:
             problems.append("a user idea needs edge_assessment (supported, weak or no_edge): analyse it neutrally; no edge is a valid answer")
+        if "interpretation" not in content:
+            problems.append("a user idea needs interpretation: the idea restated as a testable claim, as you understood it")
+        if "assumptions" not in content:
+            problems.append("a user idea needs assumptions: the list of readings and choices you made where the idea was ambiguous")
     if content.get("edge_assessment") in ("weak", "no_edge") and content.get("confidence") == "high":
         problems.append("confidence cannot be high when the edge is assessed weak or absent")
     for key in ("trigger", "lens"):

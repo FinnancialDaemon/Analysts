@@ -29,7 +29,7 @@ SUBJECT_RE = re.compile(r"^[A-Z0-9][A-Z0-9.^=-]{0,14}\Z")
 CONFIG_KEYS = ("launcher.analyst", "launcher.counsel", "lens_file", "paused", "vendor.analyst", "vendor.counsel", "model.counsel")
 WAKER_COLUMNS = (("thesis_id", "INTEGER"), ("version", "INTEGER"))      # added to `wake_audit` of databases made before the Counsel runner
 # decisions in wake_audit: launch (an attempt started; counts against the limits and the cost), woke (launcher exit 0), failed (launcher failed,
-# retried later), skipped (deliberately not woken, with the reason), abandoned (retries used up), ignored (events no rule matches), info
+# retried later), counsel_requested / counsel_refused (the waker sent a user idea's draft to Counsel, or was refused), skipped (deliberately not woken, with the reason), abandoned (retries used up), ignored (events no rule matches), info
 FINAL = ("woke", "skipped", "abandoned")
 
 

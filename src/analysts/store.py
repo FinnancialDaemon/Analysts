@@ -251,6 +251,17 @@ class AnalystStore(WakerStoreMixin):
             self._log(thesis_id, state, to, "analyst", author, latest["version"] + 1, h)
         return self._summary(thesis_id)
 
+    def idea_drafts(self, refs, since):
+        """Ids of theses still in `draft`, created at or after `since` (an ISO time), whose first version carries trigger {kind: idea, ref in refs}.
+        The waker uses it to find what a user_idea wake made; it reads, never writes."""
+        out = []
+        for r in self.db.execute("SELECT t.id, v.content FROM theses t JOIN versions v ON v.thesis_id=t.id AND v.version=1 "
+                                 "WHERE t.created_at>=? ORDER BY t.id", (since,)):
+            trig = json.loads(r["content"]).get("trigger")
+            if isinstance(trig, dict) and trig.get("kind") == "idea" and trig.get("ref") in refs and self._state(r["id"]) == "draft":
+                out.append(r["id"])
+        return out
+
     def request_counsel(self, thesis_id, *, actor):
         state = self._state(thesis_id)
         if state not in ("draft", "revising"):

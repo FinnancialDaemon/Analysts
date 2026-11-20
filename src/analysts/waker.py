@@ -16,6 +16,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from analysts import thesis
+from analysts.errors import StoreError
 from analysts.waker_store import SLUG_RE, SUBJECT_RE
 
 USER_TEXT_CAP = 512
@@ -106,7 +107,17 @@ COUNSEL_TASK = """Task: a version was frozen and submitted to Counsel: thesis {t
 
 TASKS = {
     "event_digest": "Task: the events below woke you. Decide from feeder data whether any of them is worth a falsifiable thesis with a plan. If so, draft it with trigger {{kind: event, ref: <event id>}}. If not, write nothing.",
-    "user_idea": "Task: the person sent an idea (topic idea). Analyse it neutrally: you may conclude no edge. Draft a thesis with origin user, trigger {{kind: idea, ref: <the event id>}} and an edge_assessment. A weak idea is still filed. If the text is note:NAME, read that note with note_get.",
+    "user_idea": (
+        "Task: the person sent an idea (topic idea; the text may be Spanish or English, write the rationale in the idea's language, keep every key and enum in English). "
+        "The idea is the person's HYPOTHESIS, not a fact: test it, do not adopt it. Steps. "
+        "1) Restate it as a testable claim with a horizon and a benchmark. Pick the most natural reading and never refuse for ambiguity; list every choice you made as assumptions. "
+        "2) Check the premise against stored feeder data (DataFeeder bars; NewsFeeder and EventHub where relevant). If the premise is false (for example the stock did not move as the person says), "
+        "say so plainly in the rationale and let the thesis reflect it. "
+        "3) When the idea is testable as an event study, run `analysts study event-return` for the base rate and cite its n; otherwise say why you could not. "
+        "4) You may conclude no_edge; a weak or no_edge idea is still filed. "
+        "Draft a thesis with origin user, trigger {{kind: idea, ref: <the event id>}}, edge_assessment, interpretation (the testable claim as you understood it) and assumptions (list). "
+        "If the text is note:NAME, read that note with note_get. The waker sends the draft to Counsel itself, so you do not need to request it."
+    ),
     "analysis_request": "Task: the person asked a question (topic analysis_request). Answer it with a saved report (`analysts report save --kind analysis_request`). This makes no thesis and no plan. If the text is note:NAME, read that note with note_get.",
     "daily_scan": "Task: the scheduled daily scan. Review the person's watch lists and the last day's events through the feeders, and draft a thesis only where the data supports one. A scan that finds nothing writes nothing.",
 }
@@ -293,6 +304,26 @@ class Engine:
         self.store.audit(decision, reason, profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, scan_id=g.scan_id, attempt=g.attempts or None, **g.ids(), **kw)
         del self.groups[key]
 
+    def _counsel_for_ideas(self, g, started):
+        """Counsel is mandatory for a user idea (the Analyst sometimes forgets `thesis request-counsel`). After a successful `user_idea` wake, every thesis
+        that is still a `draft`, was created at or after the group's first event was offered (so a draft a failed earlier attempt made still counts; second resolution) and whose first
+        version carries trigger {kind: idea, ref: one of this wake's event ids, as `event:ID` or bare `ID`} is sent to Counsel as actor `waker`; a refusal is
+        audited with its reason, never raised. A thesis the Analyst already sent is no longer a draft and is not touched. Every limit on the round itself
+        (launcher, vendors, caps) is applied later by `pull_rounds` / `_skip_reason`, exactly as for a round the Analyst requested."""
+        ids = [e["id"] for e in g.events]
+        refs = {x for i in ids for x in (str(i), f"event:{i}")}
+        try:
+            drafts = self.store.idea_drafts(refs, started)
+        except Exception as err:                                # never let the bookkeeping fail a finished wake
+            self.store.audit("counsel_refused", f"lookup_failed:{type(err).__name__}", profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids)
+            return
+        for tid in drafts:
+            try:
+                s = self.store.request_counsel(tid, actor="waker")
+                self.store.audit("counsel_requested", "user_idea_auto", profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, thesis_id=tid, version=s["version"])
+            except StoreError as err:
+                self.store.audit("counsel_refused", str(err)[:200], profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, thesis_id=tid)
+
     def _handle(self, key, g):
         if g.round and not any((r["thesis_id"], r["version"]) == g.round[:2] for r in self.store.open_rounds()):
             return self._finish(key, g, "skipped", "round_closed")        # a verdict arrived (or the thesis moved) while the wake waited
@@ -310,6 +341,8 @@ class Engine:
                                    event_ids=[e["id"] for e in g.events], scan_id=g.scan_id, cost_cents=cost, attempt=g.attempts, **g.ids())
         code, why = self._launch(self.store.get_config(f"launcher.{g.profile}"), prompt, wake_id=wake_id, profile=g.profile, stop=self.stop)
         if code == 0:
+            if g.template == "user_idea" and g.profile == "analyst":
+                self._counsel_for_ideas(g, thesis.iso(g.first_at))
             return self._finish(key, g, "woke", "launcher_ok", exit_code=0)
         detail = why or f"exit_{code}"
         if why == "interrupted":                          # shutting down: the group stays pending, so its events are never acked and the hub replays them

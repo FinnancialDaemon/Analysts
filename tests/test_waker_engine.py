@@ -421,3 +421,21 @@ def test_run_launcher_kills_a_hung_launcher_on_timeout_and_on_stop(tmp_path):
     threading.Timer(0.4, stop.set).start()
     code, why = waker.run_launcher([sys.executable, "-c", "import time; time.sleep(30)"], "x", wake_id=1, profile="analyst", stop=stop)
     assert code is None and why == "interrupted"
+
+
+# ---- the user_idea task ---------------------------------------------------------------------------------------------
+def test_the_user_idea_task_asks_for_the_whole_intake_method(store, clock):
+    task = waker.TASKS["user_idea"]
+    low = task.lower()
+    for word in ("testable claim", "horizon", "benchmark", "most natural reading", "never refuse", "assumptions", "premise", "false",
+                 "analysts study event-return", "base rate", "hypothesis", "no_edge", "weak", "spanish", "english", "interpretation",
+                 "note:name", "note_get", "{kind: idea, ref: <the event id>}"):
+        assert word in low, word
+    p = waker.build_prompt("user_idea", [msg(7, text="AAPL subira 10% en 10 dias")], None, clock.now())
+    assert task.format() in p and "kind: idea" in p
+    assert "request-counsel" not in p.lower()                              # Counsel is queued by the waker, not by the Analyst remembering
+
+
+def test_other_task_texts_do_not_carry_the_idea_method(store):
+    for name in ("event_digest", "analysis_request", "daily_scan"):
+        assert "interpretation" not in waker.TASKS[name]

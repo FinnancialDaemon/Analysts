@@ -50,11 +50,11 @@ All commands read JSON from stdin (or `--file`) and print JSON.
 ## Origin, ideas and requests
 
 - `origin` is required: `analyst` for your own ideas, `user` for an `idea` message. The Registrar compares hit rates by origin, so never label a user's idea as yours or the reverse; a revision cannot change it.
-- A user idea needs `trigger: {"kind": "idea", "ref": "<hub event id>"}` and `edge_assessment` (`supported`, `weak` or `no_edge`). Analyse it neutrally: "no edge" is a valid answer. A weak or no-edge idea is still planned and filed (it is shadow-tracked and Counsel's veto applies), but its confidence cannot be `high`.
+- A user idea needs `trigger: {"kind": "idea", "ref": "<hub event id>"}`, `interpretation` (the idea restated as a testable claim, at most 500 characters), `assumptions` (1 to 10 short texts, each at most 300, the readings and choices you made) and `edge_assessment` (`supported`, `weak` or `no_edge`). Analyse it neutrally: "no edge" is a valid answer. A weak or no-edge idea is still planned and filed (it is shadow-tracked and Counsel's veto applies), but its confidence cannot be `high`.
 - An `analysis_request` is not a thesis: the CLI refuses that trigger. Answer it with `analysts report save --kind analysis_request --title "..."`; it is not graded.
 
 Required: subject, instrument (`stock` or `etf`), direction (`long` or `short`), origin, claim, horizon_sessions (1-60), benchmark, success, invalidation, plan, as_of, evidence, risks, confidence, rationale.
-Optional: sample, memory_claims, data_quality, trigger, lens, edge_assessment (required for a user idea).
+Optional: sample, memory_claims, data_quality, trigger, lens, edge_assessment, interpretation, assumptions (the last three are required for a user idea; both new fields are part of the content hash, so changing them is a new version).
 
 Rules the CLI enforces (so write to them):
 - `success` is numbers: metric `excess_return` or `return`, `threshold_pct` above 0, `window_sessions` at most the horizon. "Goes up" is refused.
@@ -87,4 +87,4 @@ A refused draft prints every problem on stderr (exit 1): fix them all, do not re
 - Did you write the risks and the invalidation before the case, and are they real? Is the stop where the claim is wrong, not just where it is convenient?
 - Is every evidence line something the services delivered, known by `as_of`?
 - Does the claim survive "this is the base rate for any stock that gapped down"? If you cite a sample, is it large enough and point-in-time?
-- For a user idea: did you assess the edge as you would for your own, and say "weak" or "no edge" if that is what the data shows?
+- For a user idea: did you assess the edge as you would for your own, and say "weak" or "no edge" if that is what the data shows? Are `interpretation` and `assumptions` honest, and did you check the premise?

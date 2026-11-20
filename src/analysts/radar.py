@@ -15,11 +15,12 @@ Signals (closes only, from DataFeeder over loopback REST, GET /v1/bars; only bar
   news intensity     NOT computed: NewsFeeder tag coverage is not verifiable from here, so it is left out and said so.
 Output: a table with every number, profile name and hash, as_of, staleness and caveats. There is no prose verdict.
 
-Log and scoreboard: every run appends all sectors with ranks to `radar_log` (idempotent per version+as_of+symbol; append-only triggers). The scoreboard reads
+Log and scoreboard: every run appends the ranked sectors to `radar_log` (atomic per version+as_of: a rerun is ignored whole; `radar_meta` records completeness, unavailable list, staleness, retro; append-only triggers). The scoreboard reads
 the log and later bars: forward excess return (against the benchmark) of the top-ranked sector, of all sectors and of a fixed-seed random control, with
 n, hit rate and an overlap-aware moving-block bootstrap interval. The line "no demonstrated edge yet" is computed from those numbers against the
 profile's `min_sample_n`; it is not written by a model.
 """
+import bisect
 import hashlib
 import json
 import math
@@ -39,7 +40,7 @@ ROUND = 10
 REQUIRED = ("name", "benchmark", "sectors", "rank_window", "windows", "trend_averages", "breadth_average", "rotation_sessions", "rank_change_n", "min_sample_n",
             "forward_horizons", "stale_days", "n_boot", "ci_level", "control_seed", "control_draws", "context_ratios", "context_levels", "sector_map")
 OPTIONAL = ("note",)
-RADAR_TABLES = ("radar_profiles", "radar_adopted", "radar_log", "radar_runs")
+RADAR_TABLES = ("radar_profiles", "radar_adopted", "radar_log", "radar_runs", "radar_meta")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS radar_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE,
@@ -49,12 +50,42 @@ CREATE TABLE IF NOT EXISTS radar_log (id INTEGER PRIMARY KEY AUTOINCREMENT, vers
   symbol TEXT NOT NULL, rank INTEGER NOT NULL, row TEXT NOT NULL, logged_at TEXT NOT NULL, retro INTEGER NOT NULL, UNIQUE (version_hash, as_of, symbol));
 CREATE TABLE IF NOT EXISTS radar_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, version_hash TEXT NOT NULL REFERENCES radar_profiles(hash),
   as_of TEXT NOT NULL, requested_as_of TEXT NOT NULL, inserted INTEGER NOT NULL, existing INTEGER NOT NULL, actor TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS radar_meta (id INTEGER PRIMARY KEY AUTOINCREMENT, version_hash TEXT NOT NULL REFERENCES radar_profiles(hash), as_of TEXT NOT NULL,
+  requested_as_of TEXT NOT NULL, universe_size INTEGER NOT NULL, n_ranked INTEGER NOT NULL, unavailable TEXT NOT NULL, staleness TEXT NOT NULL,
+  logged_at TEXT NOT NULL, complete INTEGER NOT NULL, retro INTEGER NOT NULL, migrated INTEGER NOT NULL DEFAULT 0, UNIQUE (version_hash, as_of));
 """ + "\n".join(f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} BEGIN SELECT RAISE(ABORT, 'append-only: {t}'); END;"
                 for t in RADAR_TABLES for op in ("UPDATE", "DELETE"))
 
 
 def ensure_schema(db):
     db.executescript(SCHEMA)
+    _migrate_meta(db)
+
+
+def _migrate_meta(db):
+    """Log rows written before radar_meta existed get a derived metadata row: complete = (rows for that date == len(sectors) of the profile). The log rows are
+    never rewritten (append-only). The old `retro` flag (run date later than as_of) also flagged ordinary next-morning runs, so it is NOT trusted: migrated
+    rows get retro 0 and migrated 1."""
+    rows = db.execute("SELECT l.version_hash AS h, l.as_of AS d, COUNT(*) AS n, MIN(l.logged_at) AS at, GROUP_CONCAT(l.symbol) AS syms FROM radar_log l "
+                      "LEFT JOIN radar_meta m ON m.version_hash = l.version_hash AND m.as_of = l.as_of WHERE m.id IS NULL GROUP BY l.version_hash, l.as_of").fetchall()
+    if not rows:
+        return
+    own = not db.in_transaction
+    if own:
+        db.execute("BEGIN IMMEDIATE")
+    try:
+        for r in rows:
+            sectors = json.loads(db.execute("SELECT config FROM radar_profiles WHERE hash = ?", (r["h"],)).fetchone()[0])["sectors"]
+            have = set(r["syms"].split(","))
+            db.execute("INSERT OR IGNORE INTO radar_meta (version_hash, as_of, requested_as_of, universe_size, n_ranked, unavailable, staleness, logged_at, complete, "
+                       "retro, migrated) VALUES (?,?,?,?,?,?,?,?,?,0,1)",
+                       (r["h"], r["d"], r["d"], len(sectors), r["n"], json.dumps([x for x in sectors if x not in have]), "{}", r["at"], int(r["n"] == len(sectors))))
+        if own:
+            db.execute("COMMIT")
+    except Exception:
+        if own:
+            db.execute("ROLLBACK")
+        raise
 
 
 def _r(x):
@@ -121,13 +152,17 @@ def validate_profile(cfg):
     smap = cfg["sector_map"]
     if not isinstance(smap, dict):
         raise AnalystsError("profile sector_map must map a sector ETF to a list of the person's tickers")
-    out_map = {}
+    out_map, seen_names = {}, set()
     for etf, names in smap.items():
         if etf not in sectors:
             raise AnalystsError(f"profile sector_map names {etf!r}, which is not in sectors")
         if not isinstance(names, list):
             raise AnalystsError("profile sector_map values must be lists of tickers")
         out_map[etf] = [_sym("sector_map ticker", n) for n in names]
+        for n in out_map[etf]:
+            if n in seen_names:
+                raise AnalystsError(f"profile sector_map lists {n} more than once (within or across sectors); each ticker belongs to one list")
+            seen_names.add(n)
     return {
         "name": cfg["name"], "note": note, "benchmark": _sym("benchmark", cfg["benchmark"]), "sectors": sectors, "rank_window": rank_window, "windows": windows,
         "trend_averages": _pair("trend_averages", cfg["trend_averages"], 1, 504), "breadth_average": _int("breadth_average", cfg["breadth_average"], 1, 504),
@@ -336,15 +371,17 @@ def compute_radar(cfg, series, requested_as_of, notes=()):
     bench = dict(bench_rows)
     now, bad = _ranked(cfg, series, bench, day)
     n_rot = cfg["rotation_sessions"]
-    then = {}
+    then, n_then = {}, None
     if len(sessions) > n_rot:
         then, _ = _ranked(cfg, series, bench, sessions[-1 - n_rot])
+        n_then = len(then)
+    same_set = n_then is not None and set(then) == set(now)
     rows = []
     for s in sorted(now, key=lambda s: now[s]["rank"]):
         m = {k: v for k, v in now[s].items() if k != "_rank_key"}
         rt = then.get(s, {}).get("rank")
-        change = rt - m["rank"] if rt is not None else None
-        m.update({"symbol": s, "breadth": _breadth(cfg, series, s, day), "rank_then": rt, "rank_change": change,
+        change = rt - m["rank"] if (rt is not None and same_set) else None          # only comparable when the same sectors were ranked then and now
+        m.update({"symbol": s, "breadth": _breadth(cfg, series, s, day), "rank_then": rt, "n_ranked_then": n_then, "rank_change": change,
                   "rank_change_flag": None if change is None else abs(change) >= cfg["rank_change_n"]})
         rows.append(m)
     gap = (date.fromisoformat(requested_as_of) - date.fromisoformat(day)).days
@@ -361,37 +398,53 @@ def compute_radar(cfg, series, requested_as_of, notes=()):
     if stale:
         caveats.append(f"stale data: the last {cfg['benchmark']} bar is {gap} calendar days before the requested as_of (stale_days={cfg['stale_days']})")
     if bad:
-        caveats.append(f"{len(bad)} sector(s) unavailable and not ranked: {', '.join(b['symbol'] for b in bad)}")
+        caveats.append(f"{len(bad)} sector(s) unavailable and not ranked: {', '.join(b['symbol'] for b in bad)}; this date is incomplete and the scoreboard excludes it")
+    if n_then is not None and not same_set:
+        caveats.append(f"rank_change is n/a: {n_then} sector(s) were ranked {n_rot} sessions earlier and {len(now)} now, so the ranks are not comparable")
     return {
         "profile": {"name": cfg["name"], "hash": profile_hash(cfg), "note": cfg["note"]}, "as_of": day, "requested_as_of": requested_as_of,
         "staleness": {"calendar_days": gap, "stale": stale, "stale_days": cfg["stale_days"]},
         "parameters": {k: cfg[k] for k in ("benchmark", "windows", "rank_window", "trend_averages", "breadth_average", "rotation_sessions", "rank_change_n")},
+        "universe_size": len(cfg["sectors"]), "n_ranked": len(now), "n_ranked_then": n_then,
         "table": rows, "unavailable": bad, "context": _context(cfg, series, bench, day),
         "news_intensity": "not computed: tag coverage not verifiable", "caveats": caveats,
     }
 
 
 # ---- the log ----------------------------------------------------------------------------------------------------------------
-def log_run(db, prof, res, clock, *, requested, actor):
-    """Append every ranked sector for (version, as_of); an existing (version, as_of, symbol) is kept untouched. Every call is one logged look."""
+def log_run(db, prof, res, clock, *, requested, actor, retro=False):
+    """Append the ranked sectors of one run. (version, as_of) is ATOMIC: if any log row exists for it, the whole run is ignored (nothing added, no ties, no mixed
+    universes) and reported as existing; a first run also writes one radar_meta row (universe size, ranked count, unavailable list, staleness, complete, retro).
+    A run that ranked no sector writes nothing and is not a look."""
     ensure_schema(db)
+    if not res["table"]:
+        return {"inserted": 0, "existing": 0, "complete": False, "ignored": False, "logged": False}
     now = clock.now()
-    retro = int(now.date().isoformat() > res["as_of"])
-    inserted = 0
-    db.execute("BEGIN")
+    universe = len(prof["config"]["sectors"])
+    db.execute("BEGIN IMMEDIATE")
     try:
-        for r in res["table"]:
-            cur = db.execute("INSERT OR IGNORE INTO radar_log (version_hash, as_of, symbol, rank, row, logged_at, retro) VALUES (?,?,?,?,?,?,?)",
-                             (prof["hash"], res["as_of"], r["symbol"], r["rank"], json.dumps(r, sort_keys=True), now.isoformat(), retro))
-            inserted += cur.rowcount
-        existing = len(res["table"]) - inserted
+        n_old = db.execute("SELECT COUNT(*) FROM radar_log WHERE version_hash = ? AND as_of = ?", (prof["hash"], res["as_of"])).fetchone()[0]
+        if n_old:
+            m = db.execute("SELECT complete FROM radar_meta WHERE version_hash = ? AND as_of = ?", (prof["hash"], res["as_of"])).fetchone()
+            out = {"inserted": 0, "existing": n_old, "complete": bool(m[0]) if m else n_old == universe, "ignored": True}
+        else:
+            for r in res["table"]:
+                db.execute("INSERT INTO radar_log (version_hash, as_of, symbol, rank, row, logged_at, retro) VALUES (?,?,?,?,?,?,?)",
+                           (prof["hash"], res["as_of"], r["symbol"], r["rank"], json.dumps(r, sort_keys=True), now.isoformat(), int(bool(retro))))
+            n = len(res["table"])
+            complete = n == universe and not res.get("unavailable")
+            db.execute("INSERT INTO radar_meta (version_hash, as_of, requested_as_of, universe_size, n_ranked, unavailable, staleness, logged_at, complete, retro) "
+                       "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                       (prof["hash"], res["as_of"], requested, universe, n, json.dumps(res.get("unavailable") or [], sort_keys=True),
+                        json.dumps(res.get("staleness") or {}, sort_keys=True), now.isoformat(), int(complete), int(bool(retro))))
+            out = {"inserted": n, "existing": 0, "complete": bool(complete), "ignored": False}
         db.execute("INSERT INTO radar_runs (at, version_hash, as_of, requested_as_of, inserted, existing, actor) VALUES (?,?,?,?,?,?,?)",
-                   (now.isoformat(), prof["hash"], res["as_of"], requested, inserted, existing, actor))
+                   (now.isoformat(), prof["hash"], res["as_of"], requested, out["inserted"], out["existing"], actor))
         db.execute("COMMIT")
     except Exception:
         db.execute("ROLLBACK")
         raise
-    return {"inserted": inserted, "existing": existing}
+    return out
 
 
 def looks(db, version_hash):
@@ -413,36 +466,60 @@ def latest_as_of(db, version_hash):
 
 
 # ---- the scoreboard ---------------------------------------------------------------------------------------------------------
-def block_bootstrap(values, block, n_boot, level, seed):
-    """Moving-block bootstrap interval for the mean (blocks keep the overlap between neighbouring forward windows). None for no data."""
+def _blocks(pos, h):
+    """Moving blocks on the session calendar. pos: ascending session index of each observation. The block starting at observation i holds the observations whose
+    session index lies within h sessions of pos[i] (pos[j] - pos[i] < h), so a block never spans more than h sessions whatever the gaps. Only starts whose whole
+    h-session window lies inside the observed span are used (with contiguous data this is exactly the usual n - h + 1 blocks of h observations); if none does,
+    the whole sample is one block."""
+    n = len(pos)
+    starts = [i for i in range(n) if pos[i] + h - 1 <= pos[-1]] or [0]
+    return {i: list(range(i, bisect.bisect_left(pos, pos[i] + h))) for i in starts}
+
+
+def block_bootstrap(values, block, n_boot, level, seed, positions=None):
+    """Moving-block bootstrap interval for the mean. `positions` = session index of each value (ascending); a block is the values within `block` SESSIONS of its
+    start (default: contiguous sessions). None for fewer than 2 values: an interval from one observation is not evidence and never counts as above zero."""
     n = len(values)
-    if n == 0:
+    if n < 2:
         return None
-    block = max(1, min(block, n))
+    pos = list(range(n)) if positions is None else list(positions)
+    blocks = _blocks(pos, max(1, block))
+    keys = sorted(blocks)
     rng = random.Random(seed)
-    starts = n - block + 1
-    per = math.ceil(n / block)
     means = []
     for _ in range(n_boot):
         s = []
-        for _ in range(per):
-            i = rng.randrange(starts)
-            s.extend(values[i:i + block])
+        while len(s) < n:
+            s.extend(values[k] for k in blocks[keys[rng.randrange(len(keys))]])
         means.append(math.fsum(s[:n]) / n)
     means.sort()
     a = (1 - level) / 2
     return _r(means[int(a * n_boot)]), _r(means[min(n_boot - 1, int((1 - a) * n_boot))])
 
 
-def _forward_excess(sector_rows, bench_rows, day, h):
-    """Excess return of the sector over the benchmark from `day` to h joined sessions later; None when a bar is missing."""
-    bm = dict(bench_rows)
-    j = [(d, c, bm[d]) for d, c in sector_rows if d in bm]
-    idx = {d: i for i, (d, _, _) in enumerate(j)}
-    i = idx.get(day)
-    if i is None or i + h >= len(j):
-        return None
-    return (j[i + h][1] / j[i][1] - 1) - (j[i + h][2] / j[i][2] - 1)
+class _Cal:
+    """The benchmark session calendar: the clock every forward window is counted on."""
+
+    def __init__(self, bench_rows):
+        self.dates = [d for d, _ in bench_rows]
+        self.idx = {d: i for i, d in enumerate(self.dates)}
+        self.map = dict(bench_rows)
+
+
+def _forward(sector_rows, bench_rows, day, h, cal=None, secmap=None):
+    """(excess, status): excess return of the sector over the benchmark from `day` to the h-th BENCHMARK session after it. status: 'ok'; 'future' (the benchmark
+    has no such session yet); 'missing' (the sector lacks the bar on `day` or on the target session: a data gap, never stretched over to a later bar)."""
+    cal = cal or _Cal(bench_rows)
+    sm = dict(sector_rows) if secmap is None else secmap
+    pb = cal.idx.get(day)
+    if pb is None:
+        return None, "missing"
+    if pb + h >= len(cal.dates):
+        return None, "future"
+    tgt = cal.dates[pb + h]
+    if day not in sm or tgt not in sm:
+        return None, "missing"
+    return (sm[tgt] / sm[day] - 1) - (cal.map[tgt] / cal.map[day] - 1), "ok"
 
 
 def _stat(v):
@@ -451,37 +528,64 @@ def _stat(v):
             "hit_rate": _r(sum(x > 0 for x in v) / n) if n else None}
 
 
-def scoreboard(db, cfg, prof, series):
-    """series: symbol -> bars, covering the benchmark and the sectors, INCLUDING bars after the logged dates (forward returns are realised, not signals)."""
+def criterion_text(cfg):
+    ci = cfg["ci_level"]
+    return (f"edge criterion (the person's politics, an example not a recommendation): the lower bound of the {ci} bootstrap interval for top-minus-all must be above zero "
+            f"at every horizon, with n >= min_sample_n={cfg['min_sample_n']} and at least 2 observations; the interval is central, so using only its lower bound is "
+            f"one-sided at level {(1 + ci) / 2:.3f}; no correction for testing {len(cfg['forward_horizons'])} horizon(s)")
+
+
+def block_rule_text(cfg):
+    return (f"bootstrap blocks are built on the {cfg['benchmark']} session calendar: a block is the observations whose session index lies within h sessions of the block "
+            f"start (h = each horizon, {', '.join(str(h) for h in cfg['forward_horizons'])}), so a block never spans more than h sessions whatever the gaps in the log")
+
+
+def scoreboard(db, cfg, prof, series, include_retro=False):
+    """series: symbol -> bars, covering the benchmark and the sectors, INCLUDING bars after the logged dates (forward returns are realised, not signals).
+    Dates whose universe was incomplete are always excluded (reported); retro dates (a person-chosen past --as-of) only with include_retro."""
     ensure_schema(db)
     bench = series.get(cfg["benchmark"]) or []
+    cal = _Cal(bench)
+    secmaps = {s: dict(series.get(s) or []) for s in cfg["sectors"]}
+    metas = {r["as_of"]: dict(r) for r in db.execute("SELECT * FROM radar_meta WHERE version_hash = ? ORDER BY as_of", (prof["hash"],))}
+    complete = {d: m for d, m in metas.items() if m["complete"]}
+    incomplete = sorted(set(metas) - set(complete))
     by_day = {}
     for r in db.execute("SELECT as_of, symbol, rank FROM radar_log WHERE version_hash = ? ORDER BY as_of, rank, symbol", (prof["hash"],)):
-        by_day.setdefault(r["as_of"], []).append((r["symbol"], r["rank"]))
+        if r["as_of"] in complete:
+            by_day.setdefault(r["as_of"], []).append((r["symbol"], r["rank"]))
     days = sorted(by_day)
+    selected = [d for d in days if include_retro or not complete[d]["retro"]]
     out, reasons = {}, []
     for h in cfg["forward_horizons"]:
-        tops, alls, ctls, pending = [], [], [], 0
+        obs, pending, missing = [], 0, 0
         for d in days:
-            ex = {s: _forward_excess(series.get(s) or [], bench, d, h) for s, _ in by_day[d]}
-            ex = {s: v for s, v in ex.items() if v is not None}
-            top = min(by_day[d], key=lambda x: (x[1], x[0]))[0]
-            if top not in ex:
-                pending += 1
+            res = {s: _forward(series.get(s) or [], bench, d, h, cal, secmaps.get(s, {})) for s, _ in by_day[d]}
+            sel = d in selected
+            if any(st == "future" for _, st in res.values()):
+                pending += sel
                 continue
+            if any(st == "missing" for _, st in res.values()):
+                missing += sel
+                continue
+            ex = {s: v for s, (v, _) in res.items()}
+            top = min(by_day[d], key=lambda x: (x[1], x[0]))[0]
             rng = random.Random(f"{cfg['control_seed']}:{h}:{d}")
             pool = sorted(ex)
-            tops.append(ex[top])
-            alls.append(math.fsum(ex.values()) / len(ex))
-            ctls.append(math.fsum(ex[rng.choice(pool)] for _ in range(cfg["control_draws"])) / cfg["control_draws"])
+            ctl = math.fsum(ex[rng.choice(pool)] for _ in range(cfg["control_draws"])) / cfg["control_draws"]
+            obs.append({"day": d, "retro": bool(complete[d]["retro"]), "pos": cal.idx[d], "top": ex[top], "all": math.fsum(ex.values()) / len(ex), "ctl": ctl})
+        use = [o for o in obs if include_retro or not o["retro"]]
+        tops, alls, ctls = [o["top"] for o in use], [o["all"] for o in use], [o["ctl"] for o in use]
+        pos = [o["pos"] for o in use]
         diff = [t - a for t, a in zip(tops, alls)]
         seed = cfg["control_seed"] + h
-        top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed)
-        diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed)
+        top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
+        diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
         n = len(tops)
         out[str(h)] = {
-            "n": n, "pending": pending, "top": {**_stat(tops), "interval": top_ci}, "all_sectors": {"mean": _stat(alls)["mean"]},
-            "random_control": {"mean": _stat(ctls)["mean"], "seed": cfg["control_seed"], "draws": cfg["control_draws"]},
+            "n": n, "n_with_retro": len(obs), "n_without_retro": sum(not o["retro"] for o in obs), "pending_future": pending, "missing_data": missing,
+            "top": {**_stat(tops), "interval": top_ci}, "all_sectors": {"mean": _stat(alls)["mean"]},
+            "random_control": {"mean": _stat(ctls)["mean"], "seed": cfg["control_seed"], "draws": cfg["control_draws"], "informational": True},
             "difference_top_minus_all": {"mean": _stat(diff)["mean"], "interval": diff_ci},
             "difference_top_minus_control": {"mean": _stat([t - c for t, c in zip(tops, ctls)])["mean"]},
             "interval_block_sessions": h, "interval_level": cfg["ci_level"],
@@ -490,17 +594,24 @@ def scoreboard(db, cfg, prof, series):
             reasons.append(f"horizon {h}: n={n} < min_sample_n={cfg['min_sample_n']}")
         elif diff_ci is None or diff_ci[0] <= 0:
             reasons.append(f"horizon {h}: interval for top-minus-all is {list(diff_ci) if diff_ci else None}, not above zero")
+        if missing:
+            reasons.append(f"horizon {h}: missing_data={missing} (sector bars missing for a logged date; not the same as forward bars not yet available)")
     line = ("no demonstrated edge yet" if reasons else
             f"interval for top-minus-all is above zero at every horizon with n >= min_sample_n={cfg['min_sample_n']} (in-sample, one profile version, not a forecast)")
-    late = db.execute("SELECT COUNT(DISTINCT as_of) FROM radar_log WHERE version_hash = ? AND retro = 1", (prof["hash"],)).fetchone()[0]
+    late = sum(1 for m in metas.values() if m["retro"])
     return {
-        "profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"]}, "as_of_dates_logged": len(days),
-        "as_of_dates_logged_late": late, "looks": looks(db, prof["hash"]), "horizons": out, "edge_line": line, "edge_reasons": reasons,
+        "profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"]}, "as_of_dates_logged": len(metas), "as_of_dates_logged_late": late,
+        "dates_used": len(selected), "dates_excluded_incomplete": len(incomplete), "dates_excluded_incomplete_list": incomplete,
+        "dates_excluded_retro": 0 if include_retro else sum(1 for d in days if complete[d]["retro"]), "include_retro": bool(include_retro),
+        "looks": looks(db, prof["hash"]), "horizons": out, "edge_line": line, "edge_reasons": reasons,
+        "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg),
         "caveats": [
-            "forward windows of neighbouring as_of dates overlap, so n overstates the independent evidence; the interval uses moving blocks as long as the horizon",
-            "rows logged after their own as_of date (retro runs) are counted in as_of_dates_logged_late; they were computed from bars up to as_of only, but the person chose the dates",
+            "forward windows of neighbouring as_of dates overlap, so n overstates the independent evidence; the interval uses moving blocks as long as the horizon in sessions",
+            "dates whose universe was incomplete (a sector was unavailable) are excluded, so every date compares the same sectors; retro dates (an explicit past --as-of) are "
+            "excluded unless --include-retro, because the person chose them; migrated rows (logged before metadata existed) count as not retro",
+            "retro and past-date runs, and every forward window, read today's stored bars, not point-in-time restated bars: later restatements or split adjustments can differ from what was visible then",
             "one profile version, in-sample; each profile change is a new version with its own looks, and looks are counted",
-            f"the random control is {cfg['control_draws']} seeded draws per date (seed {cfg['control_seed']}); ties in rank are broken by symbol",
+            f"the random control ({cfg['control_draws']} seeded draws per date, seed {cfg['control_seed']}) is informational and not part of the edge criterion; ties in rank are broken by symbol",
         ],
     }
 
@@ -510,19 +621,39 @@ def _feeder(instance):
     return study.Feeder(instance.service_url("datafeeder"), study.read_token(instance.token_file("datafeeder")))
 
 
-def _fetch(feeder, symbols, start, end, quality):
-    """Bars per symbol; a symbol the feeder does not have is simply absent (reported by the caller). A dead feeder or a refused token stops the run."""
+def _bars(feeder, symbol, start, end, benchmark, what):
+    """One bars read. study.NoBars (404 or empty) passes through; every other feeder error aborts with a message that names the symbol, whether it is the benchmark
+    and what error it was (a server error is never reported as 'no bars')."""
+    try:
+        return feeder.bars(symbol, start, end)
+    except study.NoBars:
+        raise
+    except AnalystsError as e:
+        who = f"the benchmark {symbol}" if symbol == benchmark else symbol
+        raise AnalystsError(f"{what} aborted: DataFeeder error for {who}: {e}" + ("; nothing was logged" if what == "radar run" else "")) from None
+
+
+def _fetch(feeder, symbols, start, end, quality, benchmark=None, what="radar run"):
+    """Bars per symbol. ONLY 'the feeder has no bars' (404 or empty) makes a symbol absent (reported by the caller); every other error aborts."""
     out = {}
     for s in symbols:
         try:
-            rows, q = feeder.bars(s, start, end)
-        except AnalystsError as e:
-            if "unreachable" in str(e) or "refused the token" in str(e):
-                raise
+            rows, q = _bars(feeder, s, start, end, benchmark, what)
+        except study.NoBars:
             continue
         out[s] = [r for r in rows if end is None or r[0] <= end]
         quality.add(str(q))
     return out
+
+
+def _latest_completed(feeder, benchmark, since, today):
+    """Latest benchmark session strictly before `today` in the feeder (only used to decide the retro flag, never as a signal); None when there is none."""
+    try:
+        rows, _ = _bars(feeder, benchmark, since, None, benchmark, "radar run")
+    except study.NoBars:
+        return None
+    done = [d for d, _ in rows if d < today]
+    return max(done) if done else None
 
 
 def _symbols(cfg):
@@ -542,32 +673,47 @@ _day = study._day
 def run_radar(instance, db, clock, *, as_of=None, version=None, actor="person"):
     prof = resolve(db, version) if version else require_active(db)
     cfg = prof["config"]
-    requested = _day("as_of", as_of) or clock.now().date().isoformat()
+    explicit = _day("as_of", as_of)
+    today = clock.now().date().isoformat()
+    requested = explicit or today
     need = max(cfg["trend_averages"][1], cfg["windows"][1], cfg["breadth_average"]) + cfg["rotation_sessions"] + 5
     start = (date.fromisoformat(requested) - timedelta(days=int(need * 1.5) + 40)).isoformat()
     feeder, quality = _feeder(instance), set()
-    series = _fetch(feeder, _symbols(cfg), start, requested, quality)
+    series = _fetch(feeder, _symbols(cfg), start, requested, quality, cfg["benchmark"])
     if cfg["benchmark"] not in series:
         raise AnalystsError(f"no bars for {cfg['benchmark']} in DataFeeder for {start}..{requested}; the radar needs its benchmark")
     notes = [f"feeder-reported data quality: {', '.join(sorted(quality))}", f"bars read: {len(series)} of {len(_symbols(cfg))} symbols had bars"]
     res = compute_radar(cfg, series, requested, notes)
-    res["logged"] = log_run(db, prof, res, clock, requested=requested, actor=actor)
+    retro = False
+    if explicit and res["table"]:
+        latest = _latest_completed(feeder, cfg["benchmark"], res["as_of"], today)
+        retro = latest is not None and res["as_of"] < latest
+        if retro:
+            res["caveats"].append(f"retro run: as_of {res['as_of']} is earlier than the latest completed session ({latest}) and was chosen with --as-of; it read today's stored "
+                                  "bars, not point-in-time restated bars, and the scoreboard excludes it unless --include-retro")
+    res["retro"] = retro
+    res["logged"] = log_run(db, prof, res, clock, requested=requested, actor=actor, retro=retro)
+    if res["logged"].get("logged") is False:
+        res["caveats"].append("no sector could be ranked: nothing was logged and this run is not a look")
+    elif res["logged"]["ignored"]:
+        res["caveats"].append(f"(version, as_of) {res['as_of']} was already logged ({res['logged']['existing']} rows, "
+                              f"{'complete' if res['logged']['complete'] else 'INCOMPLETE'}): this whole run was ignored and the first run stays as it was")
     res["looks"] = looks(db, prof["hash"])
     res["profile"]["version"] = prof["version"]
     return res
 
 
-def run_scoreboard(instance, db, clock, *, version=None):
+def run_scoreboard(instance, db, clock, *, version=None, include_retro=False):
     prof = resolve(db, version) if version else require_active(db)
     cfg = prof["config"]
     first = db.execute("SELECT MIN(as_of) FROM radar_log WHERE version_hash = ?", (prof["hash"],)).fetchone()[0]
     if first is None:
-        return scoreboard(db, cfg, prof, {})
+        return scoreboard(db, cfg, prof, {}, include_retro)
     start = (date.fromisoformat(first) - timedelta(days=10)).isoformat()
-    series = _fetch(_feeder(instance), [cfg["benchmark"], *cfg["sectors"]], start, None, set())
+    series = _fetch(_feeder(instance), [cfg["benchmark"], *cfg["sectors"]], start, None, set(), cfg["benchmark"], what="scoreboard")
     if cfg["benchmark"] not in series:
         raise AnalystsError(f"no bars for {cfg['benchmark']} in DataFeeder; the scoreboard needs its benchmark")
-    return scoreboard(db, cfg, prof, series)
+    return scoreboard(db, cfg, prof, series, include_retro)
 
 
 def show_logged(db, *, version=None, as_of=None):
@@ -576,8 +722,9 @@ def show_logged(db, *, version=None, as_of=None):
     rows = logged_rows(db, prof["hash"], day) if day else []
     if not rows:
         raise AnalystsError(f"nothing logged for profile {prof['name']} ({prof['hash'][:12]})" + (f" on {day}" if as_of else "") + "; run `analysts radar run`")
+    m = db.execute("SELECT universe_size, n_ranked, complete, retro FROM radar_meta WHERE version_hash = ? AND as_of = ?", (prof["hash"], day)).fetchone()
     return {"profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"], "note": prof["config"]["note"]}, "as_of": day,
-            "logged_at": rows[0]["logged_at"], "table": [r["row"] for r in rows], "looks": looks(db, prof["hash"])}
+            "logged_at": rows[0]["logged_at"], "table": [r["row"] for r in rows], "looks": looks(db, prof["hash"]), "meta": dict(m) if m else None}
 
 
 # ---- the digest (plain text; no wake, no notification) ---------------------------------------------------------------------
@@ -596,6 +743,9 @@ def digest_text(shown, sb, sb_error=None):
         lines.append(f"profile note: {p['note']}")
     lk = shown["looks"]
     lines.append(f"looks at this version: {lk['runs']} runs on {lk['as_of_dates']} as_of dates")
+    mt = shown.get("meta")
+    if mt and not mt["complete"]:
+        lines.append(f"INCOMPLETE date: {mt['n_ranked']} of {mt['universe_size']} sectors ranked; the scoreboard excludes it")
     lines.append("rank  etf    rs_short  rs_long   vs_fast  vs_slow  breadth  rank_change")
     for r in shown["table"]:
         flag = "" if r.get("rank_change_flag") is not True else " *"
@@ -607,12 +757,17 @@ def digest_text(shown, sb, sb_error=None):
     if sb is None:
         lines.append(f"scoreboard unavailable: {sb_error}")
         return "\n".join(lines) + "\n"
-    lines.append(f"scoreboard (this version): {sb['as_of_dates_logged']} as_of dates logged, {sb['as_of_dates_logged_late']} of them logged after their date")
+    lines.append(f"scoreboard (this version): {sb['as_of_dates_logged']} as_of dates logged, {sb['dates_used']} used; excluded: {sb['dates_excluded_incomplete']} incomplete, "
+                 f"{sb['dates_excluded_retro']} retro (explicit past --as-of; --include-retro counts them); {sb['as_of_dates_logged_late']} retro in the log")
     for h, v in sb["horizons"].items():
         ci = v["difference_top_minus_all"]["interval"]
-        lines.append(f"  {h} sessions: n={v['n']} pending={v['pending']} | top {_pct(v['top']['mean'])} hit {v['top']['hit_rate']} | all sectors {_pct(v['all_sectors']['mean'])} | "
+        lines.append(f"  {h} sessions: n={v['n']} (without retro {v['n_without_retro']}, with retro {v['n_with_retro']}) pending_future={v['pending_future']} "
+                     f"missing_data={v['missing_data']} | top {_pct(v['top']['mean'])} hit {v['top']['hit_rate']} | all sectors {_pct(v['all_sectors']['mean'])} | "
                      f"random control {_pct(v['random_control']['mean'])} | top-minus-all {_pct(v['difference_top_minus_all']['mean'])} "
-                     f"interval {'n/a' if ci is None else f'[{_pct(ci[0])}, {_pct(ci[1])}]'} (blocks of {v['interval_block_sessions']})")
+                     f"interval {'n/a' if ci is None else f'[{_pct(ci[0])}, {_pct(ci[1])}]'} (blocks of {v['interval_block_sessions']} sessions)")
+    lines.append(sb["bootstrap_block_rule"])
+    lines.append(sb["edge_criterion"])
+    lines.append("the random control is informational and not part of the edge criterion")
     lines.append(sb["edge_line"] + (" (" + "; ".join(sb["edge_reasons"]) + ")" if sb["edge_reasons"] else ""))
     return "\n".join(lines) + "\n"
 
@@ -642,12 +797,12 @@ def run(args, instance, clock, stdin, out, err):
         elif sub == "show":
             _emit(out, show_logged(db, version=args.version, as_of=args.as_of))
         elif sub == "scoreboard":
-            _emit(out, run_scoreboard(instance, db, clock, version=args.version))
+            _emit(out, run_scoreboard(instance, db, clock, version=args.version, include_retro=args.include_retro))
         elif sub == "digest":
             shown = show_logged(db, version=args.version, as_of=args.as_of)
             sb, why = None, None
             try:
-                sb = run_scoreboard(instance, db, clock, version=shown["profile"]["hash"])
+                sb = run_scoreboard(instance, db, clock, version=shown["profile"]["hash"], include_retro=args.include_retro)
             except AnalystsError as e:
                 why = str(e)
             out.write(digest_text(shown, sb, why))

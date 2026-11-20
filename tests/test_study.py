@@ -184,6 +184,7 @@ class Feeder:
 
     def __init__(self, series, adjustments=None, quality="delayed"):
         self.series, self.adjustments, self.quality, self.seen, self.bad_auth = series, adjustments or {}, quality, [], 0
+        self.errors = {}                         # symbol -> HTTP status to answer instead of bars
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -198,6 +199,8 @@ class Feeder:
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 if u.path.startswith("/v1/bars/"):
                     sym = u.path.rsplit("/", 1)[1]
+                    if sym in outer.errors:
+                        return self._send(outer.errors[sym], {"code": "boom"})
                     rows = outer.series.get(sym)
                     if rows is None:
                         return self._send(404, {"code": "not_found"})

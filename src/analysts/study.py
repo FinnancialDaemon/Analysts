@@ -213,6 +213,10 @@ def read_token(path):
     return text
 
 
+class NoBars(AnalystsError):
+    """The feeder has no bars for the symbol and range (HTTP 404 or an empty answer). The only Feeder error that means 'unavailable'."""
+
+
 class Feeder:
     def __init__(self, url, token):
         u = urlsplit(url)
@@ -246,7 +250,7 @@ class Feeder:
         if status in (401, 403):
             raise AnalystsError(f"DataFeeder refused the token (HTTP {status})")
         if status == 404 or (status == 200 and not body.get("bars")):
-            raise AnalystsError(f"no bars for {symbol} in DataFeeder for that range")
+            raise NoBars(f"no bars for {symbol} in DataFeeder for that range")
         if status != 200:
             raise AnalystsError(f"DataFeeder answered HTTP {status} for {symbol}")
         try:

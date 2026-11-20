@@ -472,6 +472,9 @@ def build_parser():
                    ("scoreboard", "forward excess return of the top sector vs all sectors vs a seeded random control, with the edge line"),
                    ("digest", "plain-text summary of the latest logged table and the scoreboard (no wake, no notification)")):
         r = rd.add_parser(nm, help=hp)
+        if nm in ("scoreboard", "digest"):
+            r.add_argument("--include-retro", action="store_true", dest="include_retro",
+                           help="also count rows from runs with an explicit past --as-of (default: excluded; incomplete dates are always excluded)")
         if nm != "scoreboard":
             r.add_argument("--as-of", default=None, dest="as_of", help="YYYY-MM-DD (run: default today UTC, bars after it are never used; show/digest: default the latest logged)")
         r.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")

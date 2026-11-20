@@ -237,7 +237,7 @@ def test_log_is_idempotent_per_as_of_and_version_and_counts_looks(store, clock):
     res = radar.compute_radar(radar.validate_profile(CFG), series_basic(), "2026-12-31")
     r1 = radar.log_run(store.db, p, res, clock, requested="2026-12-31", actor="person")
     r2 = radar.log_run(store.db, p, res, clock, requested="2026-12-31", actor="person")
-    assert r1 == {"inserted": 3, "existing": 0} and r2 == {"inserted": 0, "existing": 3}
+    assert r1 == {"inserted": 3, "existing": 0, "complete": True, "ignored": False} and r2 == {"inserted": 0, "existing": 3, "complete": True, "ignored": True}
     assert store.db.execute("SELECT COUNT(*) FROM radar_log").fetchone()[0] == 3
     assert radar.looks(store.db, p["hash"]) == {"runs": 2, "as_of_dates": 1}
     p2 = radar.add_profile(store.db, cfg(rank_change_n=3), clock, actor="person")
@@ -282,15 +282,16 @@ def test_longer_blocks_widen_the_interval_for_autocorrelated_data():
 
 
 # ---- scoreboard, hand computed ---------------------------------------------------------------------------------------------
-def logged(store, clock, idxs, top="AAA", cfg_=None):
+def logged(store, clock, idxs, top="AAA", cfg_=None, retro=False, drop=()):
     c = cfg_ or CFG
     p = radar.add_profile(store.db, c, clock, actor="person")
     ds = dates(30)
     for i in idxs:
         order = [top] + [s for s in c["sectors"] if s != top]
         res = {"as_of": ds[i], "requested_as_of": ds[i], "profile": {"name": c["name"], "hash": p["hash"], "note": ""}, "staleness": {},
-               "table": [{"symbol": s, "rank": k + 1} for k, s in enumerate(order)], "unavailable": []}
-        radar.log_run(store.db, p, res, clock, requested=ds[i], actor="person")
+               "table": [{"symbol": s, "rank": k + 1} for k, s in enumerate(x for x in order if x not in drop)],
+               "unavailable": [{"symbol": s, "reason": "no bars"} for s in drop]}
+        radar.log_run(store.db, p, res, clock, requested=ds[i], actor="person", retro=retro)
     return p
 
 
@@ -305,7 +306,7 @@ def test_scoreboard_numbers_for_top_vs_all_vs_control(store, clock):
     tops = [(100 + i + 2) / (100 + i) - 1 for i in range(2, 8)]
     ccc = [(200 - i - 2) / (200 - i) - 1 for i in range(2, 8)]
     alls = [(t + 0 + c) / 3 for t, c in zip(tops, ccc)]
-    assert h2["n"] == 6 and h2["pending"] == 0
+    assert h2["n"] == 6 and h2["pending_future"] == 0 and h2["missing_data"] == 0
     assert h2["top"]["mean"] == pytest.approx(sum(tops) / 6) and h2["top"]["hit_rate"] == 1.0
     assert h2["all_sectors"]["mean"] == pytest.approx(sum(alls) / 6)
     assert h2["difference_top_minus_all"]["mean"] == pytest.approx(sum(t - a for t, a in zip(tops, alls)) / 6)
@@ -319,7 +320,7 @@ def test_scoreboard_numbers_for_top_vs_all_vs_control(store, clock):
 def test_scoreboard_marks_rows_without_forward_bars_pending(store, clock):
     p = logged(store, clock, [27, 28, 29])
     sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
-    assert sb["horizons"]["2"]["n"] == 1 and sb["horizons"]["2"]["pending"] == 2
+    assert sb["horizons"]["2"]["n"] == 1 and sb["horizons"]["2"]["pending_future"] == 2 and sb["horizons"]["2"]["missing_data"] == 0
     assert sb["horizons"]["3"]["n"] == 0 and sb["horizons"]["3"]["top"]["mean"] is None
 
 
@@ -328,29 +329,212 @@ def test_edge_line_says_no_demonstrated_edge_below_min_sample_n(store, clock):
     p = logged(store, clock, range(2, 12), cfg_=c)
     sb = radar.scoreboard(store.db, radar.validate_profile(c), p, long_series())
     assert sb["edge_line"] == "no demonstrated edge yet"
-    assert any("n=" in r and "min_sample_n=50" in r for r in sb["edge_reasons"])
+    assert sb["edge_reasons"] == ["horizon 2: n=10 < min_sample_n=50", "horizon 3: n=10 < min_sample_n=50"]
 
 
 def test_edge_line_says_no_demonstrated_edge_when_the_interval_includes_zero(store, clock):
     # top sector is CCC, which falls: top-minus-all is negative
     p = logged(store, clock, range(2, 20), top="CCC")
     sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
-    assert sb["horizons"]["2"]["n"] >= 2 and sb["edge_line"] == "no demonstrated edge yet"
+    h2, h3 = sb["horizons"]["2"], sb["horizons"]["3"]
+    assert h2["n"] == 18 and h3["n"] == 18 and sb["edge_line"] == "no demonstrated edge yet"
+    assert h2["difference_top_minus_all"]["mean"] < 0
+    assert sb["edge_reasons"] == [f"horizon 2: interval for top-minus-all is {list(h2['difference_top_minus_all']['interval'])}, not above zero",
+                                  f"horizon 3: interval for top-minus-all is {list(h3['difference_top_minus_all']['interval'])}, not above zero"]
+    assert h2["difference_top_minus_all"]["interval"][0] <= 0
 
 
 def test_edge_line_is_a_threshold_statement_not_a_forecast_when_met(store, clock):
     p = logged(store, clock, range(2, 20))
     sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
-    assert sb["edge_line"] != "no demonstrated edge yet" and "min_sample_n" in sb["edge_line"] and "not a forecast" in sb["edge_line"]
+    assert sb["edge_line"] == ("interval for top-minus-all is above zero at every horizon with n >= min_sample_n=2 (in-sample, one profile version, not a forecast)")
     assert sb["edge_reasons"] == []
+    assert sb["horizons"]["2"]["difference_top_minus_all"]["interval"][0] > 0 and sb["horizons"]["3"]["difference_top_minus_all"]["interval"][0] > 0
 
 
-def test_scoreboard_reports_retro_rows_and_caveats(store, clock):
-    p = logged(store, clock, range(2, 6))
-    store.db.execute("SELECT 1")
+def test_scoreboard_excludes_retro_rows_by_default_and_reports_n_with_and_without(store, clock):
+    p = logged(store, clock, range(2, 6), retro=True)
     sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
-    assert sb["as_of_dates_logged_late"] == 4          # the fixed clock is 2026-11-10, long after January as_ofs
+    assert sb["as_of_dates_logged_late"] == 4 and sb["dates_used"] == 0 and sb["dates_excluded_retro"] == 4 and sb["include_retro"] is False
+    h2 = sb["horizons"]["2"]
+    assert h2["n"] == 0 and h2["n_without_retro"] == 0 and h2["n_with_retro"] == 4
+    assert sb["edge_line"] == "no demonstrated edge yet" and sb["edge_reasons"][0] == "horizon 2: n=0 < min_sample_n=2"
+    inc = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series(), include_retro=True)
+    assert inc["horizons"]["2"]["n"] == 4 and inc["dates_used"] == 4 and inc["include_retro"] is True
     assert any("overlap" in c for c in sb["caveats"]) and sb["looks"]["runs"] == 4
+
+
+def test_edge_line_ignores_retro_rows_unless_asked(store, clock):
+    p = logged(store, clock, range(2, 20), retro=True)
+    cf = radar.validate_profile(CFG)
+    assert radar.scoreboard(store.db, cf, p, long_series())["edge_line"] == "no demonstrated edge yet"
+    assert radar.scoreboard(store.db, cf, p, long_series(), include_retro=True)["edge_line"].startswith("interval for top-minus-all is above zero")
+
+
+# ---- finding 1: (version, as_of) is atomic and carries metadata -------------------------------------------------------------
+def test_a_partial_run_then_a_complete_rerun_does_not_mix_universes(store, clock):
+    p = radar.add_profile(store.db, CFG, clock, actor="person")
+    part = {"as_of": "2026-02-02", "requested_as_of": "2026-02-02", "staleness": {"calendar_days": 1, "stale": False},
+            "table": [{"symbol": "AAA", "rank": 1}, {"symbol": "BBB", "rank": 2}], "unavailable": [{"symbol": "CCC", "reason": "no bars"}]}
+    full = {**part, "table": [{"symbol": "CCC", "rank": 1}, {"symbol": "AAA", "rank": 2}, {"symbol": "BBB", "rank": 3}], "unavailable": []}
+    r1 = radar.log_run(store.db, p, part, clock, requested="2026-02-02", actor="person")
+    r2 = radar.log_run(store.db, p, full, clock, requested="2026-02-02", actor="person")
+    assert r1 == {"inserted": 2, "existing": 0, "complete": False, "ignored": False}
+    assert r2 == {"inserted": 0, "existing": 2, "complete": False, "ignored": True}          # whole run ignored, no CCC added, no ties
+    assert [(r["symbol"], r["rank"]) for r in radar.logged_rows(store.db, p["hash"], "2026-02-02")] == [("AAA", 1), ("BBB", 2)]
+    m = store.db.execute("SELECT * FROM radar_meta").fetchall()
+    assert len(m) == 1
+    m = dict(m[0])
+    assert (m["universe_size"], m["n_ranked"], m["complete"], m["retro"], m["requested_as_of"]) == (3, 2, 0, 0, "2026-02-02")
+    assert json.loads(m["unavailable"]) == [{"symbol": "CCC", "reason": "no bars"}] and json.loads(m["staleness"])["calendar_days"] == 1 and m["logged_at"]
+    assert radar.looks(store.db, p["hash"]) == {"runs": 2, "as_of_dates": 1}
+
+
+def test_a_rerun_with_different_data_leaves_the_first_run_untouched(store, clock):
+    p = radar.add_profile(store.db, CFG, clock, actor="person")
+    a = radar.compute_radar(radar.validate_profile(CFG), series_basic(), "2026-12-31")
+    s2 = series_basic()
+    s2["AAA"] = bars([100.0 - t for t in range(N)])
+    b = radar.compute_radar(radar.validate_profile(CFG), s2, "2026-12-31")
+    assert [r["symbol"] for r in a["table"]] != [r["symbol"] for r in b["table"]]
+    radar.log_run(store.db, p, a, clock, requested="2026-12-31", actor="person")
+    assert radar.log_run(store.db, p, b, clock, requested="2026-12-31", actor="person")["ignored"] is True
+    assert [r["symbol"] for r in radar.logged_rows(store.db, p["hash"], a["as_of"])] == [r["symbol"] for r in a["table"]]
+
+
+def test_meta_is_append_only_and_complete_when_every_sector_is_ranked(store, clock):
+    p = logged(store, clock, [2])
+    m = dict(store.db.execute("SELECT * FROM radar_meta").fetchone())
+    assert (m["universe_size"], m["n_ranked"], m["complete"]) == (3, 3, 1)
+    for sql in ("UPDATE radar_meta SET complete=0", "DELETE FROM radar_meta"):
+        with pytest.raises(Exception, match="append-only"):
+            store.db.execute(sql)
+
+
+def test_migration_derives_metadata_for_old_log_rows_without_rewriting_them(store, clock):
+    p = radar.add_profile(store.db, CFG, clock, actor="person")
+    radar.ensure_schema(store.db)
+    for d, syms in (("2026-02-02", ["AAA"]), ("2026-02-03", ["AAA", "BBB", "CCC"])):
+        for k, sy in enumerate(syms):
+            store.db.execute("INSERT INTO radar_log (version_hash, as_of, symbol, rank, row, logged_at, retro) VALUES (?,?,?,?,?,?,1)",
+                             (p["hash"], d, sy, k + 1, "{}", "2026-11-20T10:00:00+00:00"))
+    before = [tuple(r) for r in store.db.execute("SELECT * FROM radar_log ORDER BY id")]
+    radar.ensure_schema(store.db)
+    radar.ensure_schema(store.db)                                   # idempotent
+    rows = {r["as_of"]: dict(r) for r in store.db.execute("SELECT * FROM radar_meta")}
+    assert set(rows) == {"2026-02-02", "2026-02-03"}
+    assert (rows["2026-02-02"]["complete"], rows["2026-02-02"]["n_ranked"], rows["2026-02-02"]["universe_size"]) == (0, 1, 3)
+    assert (rows["2026-02-03"]["complete"], rows["2026-02-03"]["n_ranked"]) == (1, 3)
+    assert json.loads(rows["2026-02-02"]["unavailable"]) == ["BBB", "CCC"] and rows["2026-02-03"]["migrated"] == 1
+    assert rows["2026-02-03"]["retro"] == 0                          # the old retro flag was wrong and is not trusted
+    assert [tuple(r) for r in store.db.execute("SELECT * FROM radar_log ORDER BY id")] == before
+
+
+def test_scoreboard_excludes_incomplete_dates_and_says_how_many(store, clock):
+    p = logged(store, clock, range(2, 8))
+    p = logged(store, clock, range(8, 11), drop=("CCC",), cfg_=CFG)
+    sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
+    assert sb["as_of_dates_logged"] == 9 and sb["dates_excluded_incomplete"] == 3 and sb["dates_used"] == 6
+    assert sb["horizons"]["2"]["n"] == 6
+    shown = radar.digest_text({"profile": {"name": "t", "version": 1, "hash": "a" * 64, "note": ""}, "as_of": "x", "logged_at": "y", "table": [],
+                               "looks": {"runs": 1, "as_of_dates": 1}}, sb)
+    assert "3 incomplete" in shown
+
+
+# ---- finding 4: bootstrap blocks are sessions, not rows ---------------------------------------------------------------------
+def test_blocks_span_h_sessions_not_h_rows_with_gapped_dates():
+    pos = [0, 1, 2, 10, 11, 12]
+    bl = radar._blocks(pos, 3)
+    assert all(pos[idx[-1]] - pos[idx[0]] < 3 for idx in bl.values())
+    assert bl[0] == [0, 1, 2] and bl[3] == [3, 4, 5] and all(len(b) <= 3 for b in bl.values())
+    assert radar._blocks([0, 5, 10, 15], 3) == {0: [0], 1: [1], 2: [2]}          # no overlap between windows: blocks of one (the last start has no full window)
+
+
+def test_contiguous_positions_reproduce_the_row_based_interval_and_gaps_are_not_narrower_than_blocks_of_one():
+    import random
+    rng, x, v = random.Random(5), 0.0, []
+    for _ in range(60):
+        x = 0.9 * x + rng.gauss(0, 0.01)
+        v.append(x)
+    plain = radar.block_bootstrap(v, 6, 400, 0.9, 2)
+    assert radar.block_bootstrap(v, 6, 400, 0.9, 2, positions=list(range(60))) == plain
+    gapped = [i * 2 for i in range(60)]                  # every other session: windows of 6 sessions hold 3 observations
+    g = radar.block_bootstrap(v, 6, 400, 0.9, 2, positions=gapped)
+    ones = radar.block_bootstrap(v, 1, 400, 0.9, 2)
+    assert g[1] - g[0] >= ones[1] - ones[0]
+    assert g != plain
+
+
+def test_scoreboard_interval_uses_the_benchmark_session_calendar(store, clock):
+    p = logged(store, clock, [2, 3, 4, 20, 21, 22, 23])          # a gap of sessions in the log
+    sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
+    assert sb["horizons"]["2"]["n"] == 7 and "sessions" in sb["bootstrap_block_rule"]
+    assert sb["horizons"]["2"]["interval_block_sessions"] == 2
+
+
+def test_bootstrap_with_fewer_than_two_observations_is_none_and_never_above_zero(store, clock):
+    assert radar.block_bootstrap([0.05], 2, 100, 0.9, 1) is None
+    p = logged(store, clock, [27], cfg_=cfg(min_sample_n=1))
+    sb = radar.scoreboard(store.db, radar.validate_profile(cfg(min_sample_n=1)), p, long_series())
+    assert sb["horizons"]["2"]["n"] == 1 and sb["horizons"]["2"]["difference_top_minus_all"]["interval"] is None
+    assert sb["edge_line"] == "no demonstrated edge yet"
+    assert "horizon 2: interval for top-minus-all is None, not above zero" in sb["edge_reasons"]
+
+
+# ---- finding 5 and nits 9, 10, 8 --------------------------------------------------------------------------------------------
+def test_missing_sector_data_is_not_pending_and_flags_the_scoreboard(store, clock):
+    p = logged(store, clock, [4, 10, 28])
+    ser = long_series()
+    ser["CCC"] = [r for r in ser["CCC"] if r[0] != dates(30)[4]]         # CCC lacks its own as_of bar on one logged date
+    sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, ser)
+    h2 = sb["horizons"]["2"]
+    assert h2["n"] == 1 and h2["missing_data"] == 1 and h2["pending_future"] == 1
+    assert "horizon 2: missing_data=1 (sector bars missing for a logged date; not the same as forward bars not yet available)" in sb["edge_reasons"]
+    assert sb["edge_line"] == "no demonstrated edge yet"
+
+
+def test_a_gap_in_a_sector_series_does_not_stretch_the_forward_window():
+    bench = bars([100.0] * 10)
+    d = dates(10)
+    sec = [(x, 100.0 + i) for i, x in enumerate(d) if i != 3]            # bar of session 3 absent
+    # window from session 1 over h=2 sessions ends at session 3: absent, so None (the old code used session 4 instead)
+    assert radar._forward(sec, bench, d[1], 2) == (None, "missing")
+    assert radar._forward(sec, bench, d[0], 2)[0] == pytest.approx(102 / 100 - 1)
+    assert radar._forward(sec, bench, d[8], 2) == (None, "future")
+
+
+def test_random_control_is_labelled_informational_and_criterion_is_stated(store, clock):
+    p = logged(store, clock, range(2, 8))
+    sb = radar.scoreboard(store.db, radar.validate_profile(CFG), p, long_series())
+    txt = " ".join(sb["caveats"])
+    assert "informational" in txt and "not part of the edge criterion" in txt
+    assert "today's stored bars" in txt
+    assert "lower bound" in sb["edge_criterion"] and "one-sided" in sb["edge_criterion"] and "no correction" in sb["edge_criterion"]
+    assert "0.9" in sb["edge_criterion"]
+
+
+def test_rank_change_none_when_then_set_has_fewer_sectors():
+    # BBB has history only for the last 4 sessions: ranked now, not ranked 2 sessions earlier (needs windows[1]+1 = 4 joined sessions)
+    s = series_basic()
+    s["BBB"] = s["BBB"][-4:]
+    p = radar.validate_profile(cfg(rotation_sessions=2, sector_map={"AAA": [], "BBB": [], "CCC": []}))
+    res = radar.compute_radar(p, s, "2026-12-31")
+    t = table(res)
+    assert set(t) == {"AAA", "BBB", "CCC"} and res["n_ranked_then"] == 2
+    assert all(r["rank_change"] is None and r["rank_change_flag"] is None for r in res["table"])
+    assert t["AAA"]["n_ranked_then"] == 2
+
+
+# ---- nit 12 / duplicates ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("smap", [{"AAA": ["X1", "X1"]}, {"AAA": ["X1"], "BBB": ["X1"]}])
+def test_duplicate_tickers_in_a_new_profile_are_refused(smap):
+    with pytest.raises(AnalystsError, match="X1"):
+        radar.validate_profile(cfg(sector_map=smap))
+
+
+def test_hash_of_existing_profiles_is_unchanged():
+    assert radar.profile_hash(radar.validate_profile(CFG)) == radar.profile_hash(radar.validate_profile(copy.deepcopy(CFG)))
+    assert radar.profile_hash({"a": 1}) == "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
 
 
 # ---- CLI against a fake DataFeeder -----------------------------------------------------------------------------------------
@@ -418,12 +602,14 @@ def test_run_logs_prints_every_number_and_reads_only_get_bars_up_to_as_of(rc, fe
     code, out, err = rc("run", "--as-of", "2026-03-20")
     assert code == 0, err
     r = json.loads(out)
-    assert r["as_of"] == "2026-03-20" and r["logged"] == {"inserted": 3, "existing": 0} and TOKEN not in out
+    assert r["as_of"] == "2026-03-20" and r["logged"] == {"inserted": 3, "existing": 0, "complete": True, "ignored": False} and TOKEN not in out
     assert [x["symbol"] for x in r["table"]] == ["AAA", "BBB", "CCC"] and r["profile"]["name"] == "t" and len(r["profile"]["hash"]) == 64
-    assert all(p.startswith("/v1/bars/") for p in feeder.seen) and all("end=2026-03-20" in p for p in feeder.seen)
+    assert all(p.startswith("/v1/bars/") for p in feeder.seen)
+    latest = [p for p in feeder.seen if "end=" not in p]           # the one lookup of the latest completed session (decides retro); never used as a signal
+    assert len(latest) == 1 and latest[0].startswith("/v1/bars/SPY") and "start=2026-03-20" in latest[0]
     assert feeder.bad_auth == 0
     again = json.loads(rc("run", "--as-of", "2026-03-20")[1])
-    assert again["logged"] == {"inserted": 0, "existing": 3} and again["looks"]["runs"] == 2 and again["looks"]["as_of_dates"] == 1
+    assert again["logged"] == {"inserted": 0, "existing": 3, "complete": True, "ignored": True} and again["looks"]["runs"] == 2 and again["looks"]["as_of_dates"] == 1
 
 
 def test_run_names_missing_user_tickers_and_context_without_failing(rc, feeder):
@@ -456,14 +642,14 @@ def test_scoreboard_cli_and_version_option(rc, feeder):
     rc("profile", "set", stdin=json.dumps(CFG))
     for d in ("2026-02-02", "2026-02-03", "2026-02-04", "2026-02-05"):
         assert rc("run", "--as-of", d)[0] == 0
-    code, out, err = rc("scoreboard")
+    code, out, err = rc("scoreboard", "--include-retro")
     assert code == 0, err
     sb = json.loads(out)
     assert sb["profile"]["name"] == "t" and sb["horizons"]["2"]["n"] == 4 and sb["horizons"]["2"]["top"]["hit_rate"] == 1.0
     assert sb["edge_line"] in ("no demonstrated edge yet",) or "not a forecast" in sb["edge_line"]
     h = sb["profile"]["hash"]
     other = json.loads(rc("profile", "set", stdin=json.dumps(cfg(rank_change_n=4)))[1])["hash"]
-    sb2 = json.loads(rc("scoreboard", "--version", h[:10])[1])
+    sb2 = json.loads(rc("scoreboard", "--version", h[:10], "--include-retro")[1])
     assert sb2["profile"]["hash"] == h
     sb3 = json.loads(rc("scoreboard")[1])
     assert sb3["profile"]["hash"] == other and sb3["horizons"]["2"]["n"] == 0 and sb3["edge_line"] == "no demonstrated edge yet"
@@ -503,3 +689,119 @@ def test_module_is_pure_standard_library_and_has_no_llm_or_notify():
     mods = {n.module.split(".")[0] if isinstance(n, ast.ImportFrom) else a.name.split(".")[0]
             for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in (n.names if isinstance(n, ast.Import) else [n])}
     assert not mods & {"httpx", "requests", "anthropic", "openai", "subprocess", "mcp", "waker", "wakerd"}
+
+
+# ---- findings 2, 3, 11, nit 12 through the CLI ------------------------------------------------------------------------------
+def meta_rows(inst):
+    import sqlite3
+    db = sqlite3.connect(inst.db_path)
+    db.row_factory = sqlite3.Row
+    try:
+        return [dict(r) for r in db.execute("SELECT * FROM radar_meta ORDER BY as_of")]
+    finally:
+        db.close()
+
+
+def test_a_feeder_http_500_aborts_the_run_and_logs_nothing(rc, feeder, inst):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    feeder.errors["BBB"] = 500
+    code, out, err = rc("run", "--as-of", "2026-03-20")
+    assert code == 1 and "BBB" in err and "500" in err and "nothing was logged" in err and out == ""
+    assert meta_rows(inst) == []
+    feeder.errors.clear()
+    feeder.errors["X1"] = 429
+    assert rc("run", "--as-of", "2026-03-20")[0] == 1
+
+
+def test_a_benchmark_failure_is_named_as_the_benchmark(rc, feeder):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    feeder.errors["SPY"] = 503
+    code, out, err = rc("run", "--as-of", "2026-03-20")
+    assert code == 1 and "benchmark" in err and "SPY" in err and "503" in err
+
+
+def test_a_404_is_unavailable_but_duplicate_dates_or_a_500_are_errors(rc, feeder):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    assert rc("run", "--as-of", "2026-03-20")[0] == 0                        # 404 for X3, _VIX etc. is tolerated
+    feeder.series["CCC"] = feeder.series["CCC"] + [feeder.series["CCC"][40]]
+    code, out, err = rc("run", "--as-of", "2026-03-23")
+    assert code == 1 and "duplicate" in err and "CCC" in err
+
+
+def test_scoreboard_aborts_on_a_feeder_error_instead_of_reporting_missing_bars(rc, feeder):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    rc("run", "--as-of", "2026-02-03")
+    feeder.errors["AAA"] = 500
+    code, out, err = rc("scoreboard")
+    assert code == 1 and "AAA" in err and "500" in err
+    code, out, err = rc("digest")
+    assert code == 0 and "scoreboard unavailable" in out and "500" in out
+
+
+def monday_morning(clock):
+    from datetime import datetime, timezone
+    clock._now = datetime(2026, 3, 30, 7, 0, tzinfo=timezone.utc)          # the morning after the last bar (Friday 2026-03-27)
+
+
+def test_a_next_morning_run_without_as_of_is_not_retro_and_an_explicit_past_date_is(rc, feeder, inst, clock):
+    monday_morning(clock)
+    rc("profile", "set", stdin=json.dumps(CFG))
+    last = dates(60)[-1]
+    assert last == "2026-03-27"
+    assert rc("run")[0] == 0                                   # the cron case: no --as-of, the run date is later than as_of
+    assert rc("run", "--as-of", dates(60)[40])[0] == 0         # a person-chosen earlier date
+    m = {r["as_of"]: r for r in meta_rows(inst)}
+    assert m[last]["retro"] == 0 and m[last]["requested_as_of"] == "2026-03-30" and m[dates(60)[40]]["retro"] == 1
+
+
+def test_an_explicit_as_of_equal_to_the_latest_completed_session_is_not_retro(rc, feeder, inst, clock):
+    monday_morning(clock)
+    rc("profile", "set", stdin=json.dumps(CFG))
+    assert rc("run", "--as-of", "2026-03-27")[0] == 0
+    assert [r["retro"] for r in meta_rows(inst)] == [0]
+
+
+def test_a_run_without_as_of_is_never_retro(rc, feeder, inst, clock):
+    monday_morning(clock)
+    rc("profile", "set", stdin=json.dumps(CFG))
+    assert rc("run")[0] == 0
+    assert [r["retro"] for r in meta_rows(inst)] == [0]
+
+
+def test_a_past_date_run_says_it_read_todays_stored_bars(rc, feeder):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    r = json.loads(rc("run", "--as-of", "2026-03-20")[1])
+    assert any("today's stored bars" in c for c in r["caveats"])
+
+
+def test_scoreboard_cli_excludes_retro_by_default(rc, feeder):
+    rc("profile", "set", stdin=json.dumps(CFG))
+    for d in ("2026-02-02", "2026-02-03", "2026-02-04"):
+        rc("run", "--as-of", d)
+    sb = json.loads(rc("scoreboard")[1])
+    assert sb["dates_excluded_retro"] == 3 and sb["horizons"]["2"]["n"] == 0 and sb["horizons"]["2"]["n_with_retro"] == 3
+    assert json.loads(rc("scoreboard", "--include-retro")[1])["horizons"]["2"]["n"] == 3
+
+
+def test_a_run_where_no_sector_is_available_is_not_a_look_and_writes_no_log(rc, feeder, inst):
+    for s in ("AAA", "BBB", "CCC"):
+        del feeder.series[s]
+    rc("profile", "set", stdin=json.dumps(CFG))
+    code, out, err = rc("run", "--as-of", "2026-03-20")
+    assert code == 0, err
+    r = json.loads(out)
+    assert r["table"] == [] and r["logged"]["inserted"] == 0 and r["logged"]["logged"] is False and r["looks"] == {"runs": 0, "as_of_dates": 0}
+    assert len(r["unavailable"]) == 3 and meta_rows(inst) == []
+
+
+def test_a_partial_cli_run_is_recorded_as_incomplete_with_its_unavailable_list(rc, feeder, inst):
+    del feeder.series["CCC"]
+    rc("profile", "set", stdin=json.dumps(CFG))
+    r = json.loads(rc("run", "--as-of", "2026-03-20")[1])
+    assert r["logged"]["complete"] is False and r["logged"]["inserted"] == 2
+    m = meta_rows(inst)[0]
+    assert (m["universe_size"], m["n_ranked"], m["complete"]) == (3, 2, 0)
+    feeder.series["CCC"] = bars([200.0 - t for t in range(60)])
+    again = json.loads(rc("run", "--as-of", "2026-03-20")[1])
+    assert again["logged"] == {"inserted": 0, "existing": 2, "complete": False, "ignored": True}
+    assert any("already logged" in c for c in again["caveats"])

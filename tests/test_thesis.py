@@ -1,4 +1,6 @@
 """Thesis format: strict schema, the guards that code can check, the lifecycle table."""
+import copy
+
 import pytest
 
 from analysts import thesis
@@ -269,10 +271,73 @@ def test_origin_changes_the_hash(valid):
     assert thesis.content_hash(a) != thesis.content_hash(b)
 
 
-@pytest.mark.parametrize("key", ["entry", "stop", "target", "max_holding_days", "entry_window_sessions"])
-def test_the_plan_needs_entry_stop_target_and_time_limits(valid, key):
+@pytest.mark.parametrize("key", ["entry", "max_holding_days", "entry_window_sessions"])
+@pytest.mark.parametrize("metric", ["excess_return", "return"])
+def test_the_plan_always_needs_entry_and_time_limits(valid, key, metric):
+    valid["success"]["metric"] = metric
     del valid["plan"][key]
-    assert key in problems(valid)
+    assert f"plan.{key} is required" in problems(valid)
+
+
+@pytest.mark.parametrize("key", ["stop", "target"])
+def test_a_return_thesis_needs_stop_and_target(valid, key):
+    valid["success"]["metric"] = "return"
+    del valid["plan"][key]
+    assert f"plan.{key} is required" in problems(valid)
+
+
+def test_an_excess_return_thesis_may_omit_stop_and_target_either_or_both(valid):
+    for drop in (("stop",), ("target",), ("stop", "target")):
+        v = copy.deepcopy(valid)
+        for k in drop:
+            del v["plan"][k]
+        out = check(v)
+        assert [k for k in ("stop", "target") if k in out["plan"]] == [k for k in ("stop", "target") if k not in drop]
+        assert thesis.content_hash(out) == thesis.content_hash(check(copy.deepcopy(v)))      # hashing works on the plan without them
+
+
+def test_excess_return_without_stop_and_target_has_a_hand_checked_plan(valid):
+    del valid["plan"]["stop"], valid["plan"]["target"]
+    assert check(valid)["plan"] == {"entry": [{"type": "close_above", "level": 190.0}], "exit": [{"type": "close_below", "level": 183.0}],
+                                    "entry_window_sessions": 3, "max_holding_days": 14}
+
+
+def test_a_present_stop_or_target_is_still_validated_under_excess_return(valid):
+    valid["plan"]["stop"] = {"type": "price_above", "level": 210.0}        # wrong side for a long
+    assert "plan.stop of a long" in problems(valid)
+    valid["plan"]["stop"] = {"type": "price_below", "level": 180.0}
+    valid["plan"]["target"] = {"type": "price_above", "level": 170.0}      # below the stop
+    assert "profit side" in problems(valid)
+    del valid["plan"]["stop"]
+    valid["plan"]["target"] = {"type": "price_below", "level": 170.0}      # wrong side for a long
+    assert "plan.target of a long" in problems(valid)
+
+
+def test_a_short_excess_return_thesis_may_omit_stop_and_target_or_carry_valid_ones(valid):
+    valid["direction"] = "short"
+    del valid["plan"]["stop"], valid["plan"]["target"]
+    check(valid)
+    valid["plan"]["stop"] = {"type": "price_above", "level": 210.0}
+    check(valid)
+    valid["plan"]["target"] = {"type": "price_below", "level": 170.0}
+    check(valid)
+    valid["plan"]["stop"] = {"type": "price_below", "level": 170.0}
+    assert "plan.stop of a short" in problems(valid)
+
+
+def test_an_invalid_success_block_does_not_add_a_second_confusing_plan_problem(valid):
+    valid["success"]["metric"] = "nonsense"
+    del valid["plan"]["stop"]
+    msg = problems(valid)
+    assert "success.metric" in msg and "plan.stop is required" in msg      # unknown metric: stop/target stay required, one clear message each
+    valid["success"] = "words"
+    del valid["plan"]["target"]
+    assert "success must be an object" in problems(valid)
+
+
+def test_the_hash_of_a_thesis_with_stop_and_target_is_unchanged_by_the_rule(valid):
+    out = check(valid)
+    assert out["plan"]["stop"] == {"type": "price_below", "level": 180.0} and out["plan"]["target"] == {"type": "price_above", "level": 205.0}
 
 
 def test_a_thesis_without_a_plan_is_refused_and_unknown_plan_fields_too(valid):

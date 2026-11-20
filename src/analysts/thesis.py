@@ -25,6 +25,7 @@ REQUIRED = ("subject", "instrument", "direction", "claim", "horizon_sessions", "
             "as_of", "evidence", "risks", "confidence", "rationale", "plan", "origin")
 PLAN_FIELDS = frozenset({"entry", "exit", "stop", "target", "entry_window_sessions", "max_holding_days"})
 PLAN_REQUIRED = ("entry", "stop", "target", "entry_window_sessions", "max_holding_days")
+PLAN_OPTIONAL_FOR_RELATIVE = ("stop", "target")     # optional only when success.metric is excess_return
 LEVEL_TYPES = ("price_above", "price_below", "close_above", "close_below")      # price = touched intraday, close = daily close
 PCT_TYPES = ("pct_move_up", "pct_move_down")
 DOWN_TYPES = ("price_below", "close_below", "pct_move_down")
@@ -152,13 +153,15 @@ def _condition(problems, c, name, *, entry=False):
     return c
 
 
-def _plan(problems, plan, direction):
+def _plan(problems, plan, direction, metric=None):
     if not isinstance(plan, dict):
         problems.append("plan must be an object {entry, stop, target, entry_window_sessions, max_holding_days, exit?}")
         return None
     for key in sorted(set(plan) - PLAN_FIELDS - ORDER_KEYS):
         problems.append(f"plan.{key}: unknown field")
     for key in PLAN_REQUIRED:
+        if key in PLAN_OPTIONAL_FOR_RELATIVE and metric == "excess_return":
+            continue
         if key not in plan:
             problems.append(f"plan.{key} is required")
     out = {}
@@ -251,7 +254,8 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
         elif _is_int(horizon) and w > horizon:
             problems.append("success.window_sessions cannot exceed horizon_sessions")
     out["success"] = success
-    out["plan"] = _plan(problems, content["plan"], content["direction"])
+    metric = success.get("metric") if isinstance(success, dict) else None
+    out["plan"] = _plan(problems, content["plan"], content["direction"], metric)
 
     as_of = None
     try:

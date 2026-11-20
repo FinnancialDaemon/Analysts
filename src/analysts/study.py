@@ -10,6 +10,10 @@ Conditions (closes only, using data up to and including day t; a test checks tha
   breakout_high  close(t) >  max(close over the N sessions BEFORE t)                      X is ignored (must be 0 <= X < 1)
   return_above   close(t) / close(t-N) - 1 >= X                                           -1 <= X <= 10
   return_below   close(t) / close(t-N) - 1 <= X                                           -1 <= X <= 10
+--condition-on (required): `symbol` evaluates the condition on the SYMBOL's closes (the lookback and threshold apply to them); `benchmark` evaluates it on
+the BENCHMARK's closes ("after SPY falls 3 percent in 5 days, does XLE beat SPY over 10 sessions"). Either way the forward return measured, and the excess
+return, are the symbol's against the benchmark over the same dates, and the dates are the inner join of both series. With symbol equal to benchmark the two
+settings give the same result. The look-ahead rule is the same: the flag at t uses the evaluated series up to and including t only.
 Forward return: close(t+H) / close(t) - 1; excess: the same minus the benchmark's over the same two dates. Symbol and benchmark are inner-joined on
 dates first, so "sessions" are the joined sessions. Eligible days: warm-up satisfied and H forward bars exist. Events with no H forward bars are dropped and
 counted. Non-overlapping events: greedy, each at least G sessions after the previously kept one (G defaults to H); the unconditional counterpart is
@@ -28,6 +32,7 @@ from urllib.parse import urlencode, urlsplit
 
 from analysts.errors import AnalystsError
 
+CONDITION_ON = ("symbol", "benchmark")
 CONDITIONS = ("near_high", "near_low", "breakout_high", "return_above", "return_below")
 MAX_BARS = 5000
 MAX_SAMPLE = 20
@@ -66,7 +71,9 @@ def _day(name, value):
     return value
 
 
-def validate(*, symbol, condition, threshold, lookback, horizon, benchmark, start, end, gap):
+def validate(*, symbol, condition, threshold, lookback, horizon, benchmark, condition_on, start, end, gap):
+    if condition_on not in CONDITION_ON:
+        raise AnalystsError(f"condition_on must be one of {', '.join(CONDITION_ON)}")
     if condition not in CONDITIONS:
         raise AnalystsError(f"condition must be one of {', '.join(CONDITIONS)}")
     if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
@@ -86,7 +93,7 @@ def validate(*, symbol, condition, threshold, lookback, horizon, benchmark, star
     if start and end and start > end:
         raise AnalystsError("start is after end")
     return {"symbol": _symbol("symbol", symbol), "condition": condition, "threshold": float(threshold), "lookback": lookback, "horizon": horizon,
-            "benchmark": _symbol("benchmark", benchmark), "start": start, "end": end, "gap": gap}
+            "benchmark": _symbol("benchmark", benchmark), "condition_on": condition_on, "start": start, "end": end, "gap": gap}
 
 
 # ---- the pure computation ---------------------------------------------------------------------------------------------
@@ -112,6 +119,11 @@ def event_flags(closes, condition, threshold, lookback):
         else:
             out.append(c / closes[t - lookback] - 1 <= threshold)
     return out
+
+
+def condition_flags(sym_closes, bench_closes, condition, threshold, lookback, condition_on):
+    """Event flags on the series the condition is evaluated on; the other series is not looked at (both are joined, same length)."""
+    return event_flags(sym_closes if condition_on == "symbol" else bench_closes, condition, threshold, lookback)
 
 
 def greedy(indices, gap):
@@ -144,7 +156,7 @@ def _cell(cond_vals, all_vals):
     return {"conditional": c, "unconditional": u, "difference": _diff(c, u)}
 
 
-def compute(sym, bench, *, condition, threshold, lookback, horizon, gap=None, notes=()):
+def compute(sym, bench, *, condition, threshold, lookback, horizon, condition_on, gap=None, notes=()):
     """sym, bench: lists of (YYYY-MM-DD, close), oldest first. Returns the report dict (no verdict, numbers only)."""
     gap = horizon if gap is None else gap
     bdates = dict(bench)
@@ -154,7 +166,7 @@ def compute(sym, bench, *, condition, threshold, lookback, horizon, gap=None, no
         raise AnalystsError(f"too few bars: {len(joined)} common sessions, need at least {warmup(condition, lookback) + horizon + 1} "
                             f"for lookback {lookback} and horizon {horizon}")
     ds, sc, bc = [j[0] for j in joined], [j[1] for j in joined], [j[2] for j in joined]
-    flags = event_flags(sc, condition, threshold, lookback)
+    flags = condition_flags(sc, bc, condition, threshold, lookback, condition_on)
     first, last_ok = warmup(condition, lookback), len(sc) - horizon - 1
     eligible = list(range(first, last_ok + 1))
     events = [t for t in eligible if flags[t]]
@@ -173,10 +185,11 @@ def compute(sym, bench, *, condition, threshold, lookback, horizon, gap=None, no
         "survivorship: only a symbol that exists today with a long enough history can be asked about",
         "closes only; no costs, spreads or taxes; returns are price returns as the feeder stores them",
         f"sessions are the dates common to symbol and benchmark ({len(sdates)} symbol dates, {len(bdates)} benchmark dates before the join)",
+        *(["condition evaluated on the benchmark; the measured return is the symbol's"] if condition_on == "benchmark" else []),
         *notes,
     ]
     return {
-        "parameters": {"condition": condition, "threshold": threshold, "lookback": lookback, "horizon": horizon, "non_overlap_gap": gap},
+        "parameters": {"condition": condition, "condition_on": condition_on, "threshold": threshold, "lookback": lookback, "horizon": horizon, "non_overlap_gap": gap},
         "bars_used": {"joined": {"first": ds[0], "last": ds[-1], "count": len(ds)},
                       "symbol": {"first": sym[0][0], "last": sym[-1][0], "count": len(sym)},
                       "benchmark": {"first": bench[0][0], "last": bench[-1][0], "count": len(bench)},
@@ -277,6 +290,7 @@ def run(instance, **params):
     for s, rows in ((p["symbol"], sym), (p["benchmark"], bench)):
         if len(rows) >= MAX_BARS:
             notes.append(f"history of {s} was truncated to the last {MAX_BARS} bars")
-    report = compute(sym, bench, condition=p["condition"], threshold=p["threshold"], lookback=p["lookback"], horizon=p["horizon"], gap=p["gap"], notes=notes)
+    report = compute(sym, bench, condition=p["condition"], threshold=p["threshold"], lookback=p["lookback"], horizon=p["horizon"], condition_on=p["condition_on"],
+                    gap=p["gap"], notes=notes)
     report["parameters"].update({"symbol": p["symbol"], "benchmark": p["benchmark"], "start": p["start"], "end": p["end"]})
     return report

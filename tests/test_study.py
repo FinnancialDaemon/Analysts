@@ -32,8 +32,9 @@ def bars(closes, start=date(2026, 1, 5)):
     return list(zip(dates(len(closes), start), closes))
 
 
-def compute(sym, cond, thr, n, h, bench=None, gap=None):
-    return study.compute(bars(sym), bars(bench if bench is not None else [100.0] * len(sym)), condition=cond, threshold=thr, lookback=n, horizon=h, gap=gap)
+def compute(sym, cond, thr, n, h, bench=None, gap=None, on="symbol"):
+    return study.compute(bars(sym), bars(bench if bench is not None else [100.0] * len(sym)), condition=cond, threshold=thr, lookback=n, horizon=h, gap=gap,
+                         condition_on=on)
 
 
 def cell(res, overlap, kind, which="conditional"):
@@ -127,7 +128,7 @@ def test_excess_returns_against_the_benchmark_over_the_same_dates():
 def test_benchmark_dates_are_inner_joined_and_the_drops_reported():
     sym = bars(NH)
     bench = [(d, 100.0) for d, _ in sym if d != sym[4][0]] + [("2030-01-01", 100.0)]
-    r = study.compute(sym, bench, condition="near_high", threshold=0.1, lookback=3, horizon=1, gap=None)
+    r = study.compute(sym, bench, condition="near_high", threshold=0.1, lookback=3, horizon=1, gap=None, condition_on="symbol")
     assert r["bars_used"]["joined"]["count"] == 7
     assert r["bars_used"]["dropped_symbol_only"] == 1 and r["bars_used"]["dropped_benchmark_only"] == 1
 
@@ -163,18 +164,18 @@ def test_sample_events_are_capped_at_twenty():
 @pytest.mark.parametrize("kw", [
     {"symbol": "aapl;rm"}, {"symbol": ""}, {"symbol": "A" * 11}, {"benchmark": "$(x)"},
     {"horizon": 0}, {"horizon": 253}, {"lookback": 0}, {"lookback": 505}, {"threshold": 1.5}, {"threshold": 0.0}, {"threshold": float("nan")},
-    {"gap": 0}, {"start": "2026-1-1"}, {"end": "tomorrow"}, {"condition": "weird"},
+    {"condition_on": "both"}, {"condition_on": None}, {"condition_on": ""}, {"gap": 0}, {"start": "2026-1-1"}, {"end": "tomorrow"}, {"condition": "weird"},
 ])
 def test_strict_input_validation(kw):
-    base = dict(symbol="AAPL", condition="near_high", threshold=0.02, lookback=60, horizon=10, benchmark="SPY", start=None, end=None, gap=None)
+    base = dict(symbol="AAPL", condition="near_high", threshold=0.02, lookback=60, horizon=10, benchmark="SPY", condition_on="symbol", start=None, end=None, gap=None)
     with pytest.raises(AnalystsError):
         study.validate(**{**base, **kw})
 
 
 def test_valid_inputs_pass_and_are_normalised():
-    v = study.validate(symbol="aapl", condition="near_high", threshold=0.02, lookback=60, horizon=10, benchmark="spy", start="2025-01-02", end=None, gap=None)
+    v = study.validate(symbol="aapl", condition="near_high", threshold=0.02, lookback=60, horizon=10, benchmark="spy", condition_on="symbol", start="2025-01-02", end=None, gap=None)
     assert v["symbol"] == "AAPL" and v["benchmark"] == "SPY" and v["gap"] == 10
-    assert study.validate(symbol="_VIX", condition="return_below", threshold=-0.3, lookback=5, horizon=1, benchmark="SPY", start=None, end=None, gap=3)["gap"] == 3
+    assert study.validate(symbol="_VIX", condition="return_below", threshold=-0.3, lookback=5, horizon=1, benchmark="SPY", condition_on="symbol", start=None, end=None, gap=3)["gap"] == 3
 
 
 # ---- the fake DataFeeder, the CLI and the wake-profile gate -------------------------------------------------------------
@@ -250,7 +251,7 @@ def run_cli(inst, *argv, clock=None):
     return code, out.getvalue(), err.getvalue()
 
 
-ARGS = ("study", "event-return", "--symbol", "AAA", "--condition", "near_high", "--threshold", "0.1", "--lookback", "3", "--horizon", "1", "--benchmark", "BBB")
+ARGS = ("study", "event-return", "--symbol", "AAA", "--condition", "near_high", "--threshold", "0.1", "--lookback", "3", "--horizon", "1", "--benchmark", "BBB", "--condition-on", "symbol")
 
 
 def test_cli_end_to_end_with_a_fake_feeder(home, feeder):
@@ -298,7 +299,7 @@ def test_cli_wrong_token_is_reported_without_echoing_it(home, feeder):
 
 
 def test_no_default_for_any_judgment_parameter():
-    for opt in ("--symbol", "--condition", "--threshold", "--lookback", "--horizon", "--benchmark"):
+    for opt in ("--symbol", "--condition", "--threshold", "--lookback", "--horizon", "--benchmark", "--condition-on"):
         argv = [a for a in ARGS]
         i = argv.index(opt)
         del argv[i:i + 2]
@@ -338,3 +339,69 @@ def test_non_loopback_feeder_url_is_refused(home, monkeypatch):
     monkeypatch.setattr(type(home), "service_url", lambda self, s: "http://example.com:8703")
     code, out, _ = run_cli(home, *ARGS)
     assert code == 1 and "loopback" in json.loads(out)["error"]
+
+
+# ---- --condition-on benchmark, hand computed ---------------------------------------------------------------------------
+# Eight sessions, lookback 1, return_below -0.03 ("the series fell at least 3 percent in one session"), horizon 1.
+#   t:      0    1    2    3    4    5    6    7
+BENCH = [100, 100, 96, 96, 96, 100, 100, 100]    # benchmark falls 4% only at t=2 (96/100-1); t=5 is a rise
+SYMX = [50, 50, 50, 55, 55, 44, 44, 44]          # symbol falls 20% at t=5 only (44/55-1); the benchmark did not fall then
+BTHR = dict(cond="return_below", thr=-0.03, n=1, h=1)
+
+
+def test_condition_on_benchmark_uses_the_benchmark_flags_and_the_symbol_return():
+    r = compute(SYMX, bench=BENCH, on="benchmark", **BTHR)
+    assert r["events_all"] == 1 and r["eligible_days"] == 6          # eligible t=1..6; only t=2 is an event (benchmark -4%)
+    assert r["sample_events"] == [{"date": dates(8)[2], "return": pytest.approx(55 / 50 - 1), "excess_return": pytest.approx((55 / 50 - 1) - (96 / 96 - 1))}]
+    c = cell(r, True, "raw")
+    assert c["n"] == 1 and c["mean"] == pytest.approx(0.1)
+    assert cell(r, True, "excess")["mean"] == pytest.approx(0.1)      # benchmark 96->96 is flat over t=2..3
+    assert r["parameters"]["condition_on"] == "benchmark"
+    assert any(cv == "condition evaluated on the benchmark; the measured return is the symbol's" for cv in r["caveats"])
+
+
+def test_condition_on_symbol_in_the_same_data_triggers_on_the_symbols_own_days_instead():
+    r = compute(SYMX, bench=BENCH, on="symbol", **BTHR)
+    assert r["events_all"] == 1 and r["sample_events"][0]["date"] == dates(8)[5]          # t=5 is symbol's -20% day
+    assert r["sample_events"][0]["return"] == pytest.approx(44 / 44 - 1)                # t=5 -> t=6 flat
+    assert r["sample_events"][0]["excess_return"] == pytest.approx(0 - 0)               # benchmark 100->100
+    assert r["parameters"]["condition_on"] == "symbol"
+    assert not any("condition evaluated on the benchmark" in cv for cv in r["caveats"])
+
+
+def test_condition_on_benchmark_with_symbol_equal_to_benchmark_equals_condition_on_symbol():
+    closes = [10, 9.5, 9, 9.6, 9, 8.5, 9.9, 9.1, 8.8, 9.4]
+    a = study.compute(bars(closes), bars(closes), condition="return_below", threshold=-0.03, lookback=1, horizon=2, gap=None, condition_on="symbol")
+    b = study.compute(bars(closes), bars(closes), condition="return_below", threshold=-0.03, lookback=1, horizon=2, gap=None, condition_on="benchmark")
+    assert a["events_all"] > 0
+    for k in ("results", "sample_events", "events_all", "events_nonoverlap", "eligible_days", "events_dropped_no_forward"):
+        assert a[k] == b[k], k
+
+
+def test_condition_on_benchmark_uses_the_joined_sessions():
+    sym = bars(SYMX)
+    bench = [(d, c) for (d, _), c in zip(sym, BENCH) if d != sym[4][0]]          # benchmark lacks session 4
+    r = study.compute(sym, bench, condition="return_below", threshold=-0.03, lookback=1, horizon=1, gap=None, condition_on="benchmark")
+    assert r["bars_used"]["joined"]["count"] == 7 and r["bars_used"]["dropped_symbol_only"] == 1
+    # joined benchmark: 100,100,96,96,100,100,100: -4% at joined index 2 (t=2), forward return is the symbol's 50 -> 55
+    assert r["events_all"] == 1 and r["sample_events"][0]["return"] == pytest.approx(0.1)
+
+
+def test_benchmark_condition_at_t_does_not_depend_on_benchmark_bars_after_t():
+    base_b = [100, 104, 99, 99, 103, 100, 94, 97, 90, 99]
+    sym = [50.0 + i for i in range(10)]
+    for cond, thr, n in [("near_high", 0.02, 3), ("near_low", 0.02, 3), ("breakout_high", 0, 3), ("return_above", 0.03, 2), ("return_below", -0.03, 2)]:
+        ref = study.condition_flags(sym, base_b, cond, thr, n, "benchmark")
+        assert ref == study.event_flags(base_b, cond, thr, n)
+        for t in range(len(base_b)):
+            changed = base_b[:t + 1] + [x * 3 + 1 for x in base_b[t + 1:]]
+            assert study.condition_flags(sym, changed, cond, thr, n, "benchmark")[:t + 1] == ref[:t + 1], (cond, t)
+
+
+def test_cli_condition_on_benchmark_end_to_end_and_choices_are_closed(home, feeder):
+    argv = [("benchmark" if a == "symbol" and i == len(ARGS) - 1 else a) for i, a in enumerate(ARGS)]
+    code, out, err = run_cli(home, *argv)
+    r = json.loads(out)
+    assert code == 0 and r["parameters"]["condition_on"] == "benchmark" and any("condition evaluated on the benchmark" in c for c in r["caveats"])
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args([("both" if a == "symbol" and i == len(ARGS) - 1 else a) for i, a in enumerate(ARGS)])

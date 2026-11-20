@@ -195,7 +195,7 @@ def _study(args, instance, out, err):
     """Read-only event study over DataFeeder bars; an error is JSON on stdout (and a line on stderr) with exit 1."""
     try:
         _emit(out, study.run(instance, symbol=args.symbol, condition=args.condition, threshold=args.threshold, lookback=args.lookback, horizon=args.horizon,
-                             benchmark=args.benchmark, start=args.start, end=args.end, gap=args.non_overlap_gap))
+                             benchmark=args.benchmark, condition_on=args.condition_on, start=args.start, end=args.end, gap=args.non_overlap_gap))
         return 0
     except AnalystsError as e:
         _emit(out, {"error": str(e)})
@@ -451,13 +451,15 @@ def build_parser():
 
     st = sub.add_parser("study", help="read-only event studies over DataFeeder bars (numbers only)").add_subparsers(dest="sub", required=True)
     ev = st.add_parser("event-return", help="forward-return base rate after days meeting a condition, against all eligible days; every parameter is required "
-                       "(example, not a recommendation: --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY)")
+                       "(example, not a recommendation: --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY --condition-on symbol)")
     ev.add_argument("--symbol", required=True)
     ev.add_argument("--condition", required=True, choices=study.CONDITIONS)
     ev.add_argument("--threshold", required=True, type=float, help="near_high/near_low: fraction (0.02 = within 2 percent); return_above/below: return fraction; breakout_high: ignored, give 0")
     ev.add_argument("--lookback", required=True, type=int, help="N sessions (1-504)")
     ev.add_argument("--horizon", required=True, type=int, help="H forward sessions (1-252)")
     ev.add_argument("--benchmark", required=True)
+    ev.add_argument("--condition-on", required=True, choices=study.CONDITION_ON, dest="condition_on",
+                    help="symbol: the condition is evaluated on the symbol's bars; benchmark: on the benchmark's bars (the measured return is still the symbol's)")
     ev.add_argument("--start", default=None, help="YYYY-MM-DD, first bar to read")
     ev.add_argument("--end", default=None, help="YYYY-MM-DD, last bar to read")
     ev.add_argument("--non-overlap-gap", type=int, default=None, help="minimum sessions between kept events (default: the horizon)")

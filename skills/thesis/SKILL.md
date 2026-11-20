@@ -1,6 +1,6 @@
 ---
 name: thesis
-description: Write and revise a thesis, which is a plan (machine-readable entry, exit, stop, target and time limits plus a written rationale), in the strict analysts format with the analysts CLI. Use after the analyst skill decides an idea is worth recording. The user places any real order by hand; a thesis never carries a broker, account, order id or quantity.
+description: Write and revise a thesis, which is a plan (machine-readable entry, exit, optional stop and target for an excess_return claim (required for return) and time limits plus a written rationale), in the strict analysts format with the analysts CLI. Use after the analyst skill decides an idea is worth recording. The user places any real order by hand; a thesis never carries a broker, account, order id or quantity.
 ---
 
 # thesis: the plan format and the commands
@@ -42,7 +42,7 @@ All commands read JSON from stdin (or `--file`) and print JSON.
 
 - `entry`: 1 to 3 conditions, **all must hold** to enter. `entry_window_sessions` (1-20) is the time limit: if entry has not triggered by then, the plan lapses.
 - `exit`: 0 to 3 optional conditions, **any one** closes the position early.
-- `stop` and `target`: one condition each, required. For a `long` the stop is below the price (`price_below`, `close_below`, `pct_move_down`) and the target above (`price_above`, `close_above`, `pct_move_up`); a `short` is the mirror. When both are levels, the target must be on the profit side of the stop.
+- `stop` and `target`: one condition each. **Required** when `success.metric` is `return`. **Optional** (either, both or none) when it is `excess_return`: a relative claim (beat the benchmark by X percent over N sessions) is measured against the benchmark, so OMIT stop and target unless you have a data-based reason for a price level on the subject, and never invent absolute levels for a relative claim. Those present are checked as before: for a `long` the stop is below the price (`price_below`, `close_below`, `pct_move_down`) and the target above (`price_above`, `close_above`, `pct_move_up`); a `short` is the mirror. When both are levels, the target must be on the profit side of the stop. `max_holding_days` must cover `success.window_sessions` (the claim is measured over that window).
 - `max_holding_days`: 1-90, the longest the position may be held after entry. `benchmark` (top level: SPY or the sector ETF) is the one the plan and the success rule are measured against.
 - Condition types: `price_above`/`price_below` (touched at any time in a session) and `close_above`/`close_below` (the daily close), each with a `level` above 0; `pct_move_up`/`pct_move_down` with `pct` above 0 and `from`: `entry` (not allowed in an entry condition) or `last_close` (the last close known at `as_of`).
 - The prose rationale explains why these numbers; the structured part is what the Registrar simulates. They must agree.

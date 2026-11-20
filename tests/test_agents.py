@@ -53,12 +53,12 @@ def shell(rules, cmd):
 ANALYST_OK = ["analysts thesis draft", "analysts thesis draft --file t.json", "analysts thesis revise 3", "analysts thesis request-counsel 3", "analysts thesis withdraw 3 --note x",
               "analysts thesis shelve 3 --note x", "analysts thesis show 3 --version 2", "analysts thesis list --state draft", "analysts report save --kind analysis_request --title t",
               "analysts report show 1", "analysts report list",
-              "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY"]
+              "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY --condition-on symbol"]
 COUNSEL_OK = ["analysts counsel record 3 --version 1 --hash abc", "analysts thesis show 3", "analysts thesis list"]
 COUNSEL_ONLY = ["analysts counsel record 3 --version 1 --hash abc"]
 ANALYST_ONLY = ["analysts thesis draft", "analysts thesis revise 3", "analysts thesis request-counsel 3", "analysts thesis withdraw 3 --note x", "analysts thesis shelve 3 --note x",
                 "analysts report save --kind k --title t", "analysts report show 1", "analysts report list",
-                "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY"]
+                "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY --condition-on symbol"]
 FORBIDDEN_FOR_BOTH = ["analysts operator present 3", "analysts operator decide 3 --decision accepted", "analysts filing pending", "analysts settings set max_counsel_rounds 9",
                       "analysts settings show", "analysts waker status", "analysts waker pause", "analysts waker launcher set -- x", "analysts mcp", "analysts --actor counsel thesis list",
                       "analysts --instance x thesis list", "analysts thesisx", "rm -rf /", "curl http://x", "cat ~/.analysts/secrets/eventhub.token", "python3 -c 1", "analysts study", "analysts studyx event-return --symbol A", "opencode run x", "sh -c 'analysts thesis list'"]
@@ -213,3 +213,17 @@ def test_counsel_names_the_sample_flags_and_checks_the_user_idea_intake():
 def test_the_analyst_agent_restates_the_user_idea_and_treats_it_as_a_hypothesis():
     body = load("analyst")["body"].lower()
     assert "hypothesis" in body and "premise" in body and "never refuse" in body
+
+
+def test_the_excess_return_stop_target_rule_is_stated_in_every_prompt_and_doc():
+    """Pins the rule text on purpose: stop/target are optional for excess_return, required for return, and Counsel neither demands nor tolerates unjustified levels."""
+    from analysts import waker
+    for path in ("agents/analyst.md", "skills/thesis/SKILL.md", "skills/analyst/SKILL.md", "docs/analyst.md"):
+        text = (ROOT / path).read_text()
+        assert "excess_return" in text and "stop" in text and ("omit" in text.lower() or "optional" in text.lower()), path
+    assert "never invent absolute levels" in (ROOT / "agents/analyst.md").read_text()
+    assert "never invent absolute levels" in waker.TASKS["user_idea"] and "max_holding_days must cover the success window" in waker.TASKS["user_idea"]
+    counsel = (ROOT / "agents/counsel.md").read_text()
+    assert "absolute stop or target levels that its rationale does not justify" in counsel
+    assert "never demand a stop or target from an `excess_return` thesis that omits them" in counsel
+    assert "required" in counsel and "`return` thesis" in counsel

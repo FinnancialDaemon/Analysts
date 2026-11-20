@@ -184,6 +184,17 @@ def test_present_only_from_approved_and_only_if_the_approval_matches_the_latest_
     assert p["state"] == "presented_to_user"
 
 
+def test_an_excess_return_plan_without_stop_and_target_is_presented_cleanly(store, valid):
+    del valid["plan"]["stop"], valid["plan"]["target"]
+    approved(store, valid)
+    p = store.present(1, actor="op", note="")
+    assert p["plan"] == {"entry": [{"type": "close_above", "level": 190.0}], "exit": [{"type": "close_below", "level": 183.0}],
+                         "entry_window_sessions": 3, "max_holding_days": 14}
+    assert "stop" not in p["plan"] and p["recheck_required"] is False
+    store.recheck(1, outcome="still_valid", actor="op", note="")
+    assert store.plan_status(1)["stale"] is False
+
+
 def test_present_refuses_when_a_newer_version_exists_than_the_approved_one(store, valid):
     t = approved(store, valid)
     store.db.execute("INSERT INTO versions (thesis_id, version, content, content_hash, author, created_at) VALUES (?,?,?,?,?,?)",

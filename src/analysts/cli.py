@@ -5,11 +5,12 @@
     operator : operator present|decide|recheck|stale|expire                                            (shows the plan to the person, records the answer;
                                                                                                         the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
-    person   : settings show|set                                                                       (politics; never allow-listed for an agent)
-    idea     : idea submit|show|list                                                                   (the person's own ideas to the hub; no wake profile may run it)
+    person   : settings show|set; thesis card, idea card (read-only)                                   (politics; never allow-listed for an agent)
+    idea     : idea submit|show|list|card                                                              (the person's own ideas to the hub; no wake profile may run it)
     radar    : radar run|show|scoreboard|digest|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
+    levels   : levels SYMBOL --as-of D [--benchmark B]                                                (price anchors over DataFeeder bars; analyst profile, read-only)
     agents   : mcp                                                                                     (read-only tools, optional extra)
 
 JSON goes in on stdin (or --file) and comes out on stdout; problems go to stderr with exit code 1. Nothing here touches a network,
@@ -21,11 +22,11 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import idea, radar, study, thesis
+from analysts import idea, levels, radar, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
-from analysts.store import SETTINGS, VENDOR_CAP, AnalystStore
+from analysts.store import NUMBER_SETTINGS, SETTINGS, VENDOR_CAP, AnalystStore
 from analysts.waker import same_vendor
 from analysts.waker_store import PROFILES, TEMPLATES
 
@@ -36,7 +37,7 @@ from analysts.waker_store import PROFILES, TEMPLATES
 # allow-list must also hold (docs/analyst.md section 6).
 PROFILE_GROUPS = {
     "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "study": {"event-return"},
-                "mcp": None},
+                "levels": None, "mcp": None},
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "mcp": None},
 }
 
@@ -83,6 +84,11 @@ def run(args, instance, clock, stdin, out, err):
             return _mcp(args, instance, err)
         if args.cmd == "study":
             return _study(args, instance, out, err)
+        if args.cmd == "levels":
+            return _levels(args, instance, clock, out, err)
+        if args.cmd in ("thesis", "idea") and getattr(args, "sub", None) == "card":
+            from analysts import card          # the person's plain-text card (Spanish), read-only
+            return card.run(args, instance, clock, out, err)
         if args.cmd == "idea":
             return idea.run(args, instance, clock, out, err)
         if args.cmd == "radar":
@@ -111,9 +117,11 @@ def _dispatch(args, store, stdin, out):
             _emit(out, store.settings())
             return 0
         try:
-            value = int(args.value)
+            value = float(args.value) if args.name in NUMBER_SETTINGS else int(args.value)
         except ValueError:
-            raise AnalystsError(f"{args.name} must be a whole number") from None
+            raise AnalystsError(f"{args.name} must be a " + ("number" if args.name in NUMBER_SETTINGS else "whole number")) from None
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
         _emit(out, {"changed": store.set_setting(args.name, value, actor="person")})
         return 0
     if cmd == "thesis":
@@ -199,6 +207,17 @@ def _study(args, instance, out, err):
     try:
         _emit(out, study.run(instance, symbol=args.symbol, condition=args.condition, threshold=args.threshold, lookback=args.lookback, horizon=args.horizon,
                              benchmark=args.benchmark, condition_on=args.condition_on, start=args.start, end=args.end, gap=args.non_overlap_gap))
+        return 0
+    except AnalystsError as e:
+        _emit(out, {"error": str(e)})
+        err.write(f"error: {e}\n")
+        return 1
+
+
+def _levels(args, instance, clock, out, err):
+    """Read-only price anchors over DataFeeder bars <= as_of (numbers only); an error is JSON on stdout (and a line on stderr) with exit 1."""
+    try:
+        _emit(out, levels.run(instance, clock or Clock(), symbol=args.symbol, as_of=args.as_of, benchmark=args.benchmark))
         return 0
     except AnalystsError as e:
         _emit(out, {"error": str(e)})
@@ -355,6 +374,7 @@ def build_parser():
     isub.add_argument("--token-file", default=None, help="publish-scope token (default: <home>/secrets/eventhub-manual.token)")
     ia.add_parser("show", help="status, linked theses and Counsel verdicts of one idea").add_argument("ref")
     ia.add_parser("list", help="ideas known locally").add_argument("--limit", type=int, default=50)
+    ia.add_parser("card", help="plain-text card (Spanish) of the idea's latest thesis: verdict, plan, risk/reward, earnings, Counsel").add_argument("ref")
 
     w = sub.add_parser("waker", help="wake politics and the waker process (the person's; not for agents)").add_subparsers(dest="sub", required=True)
     ru = w.add_parser("rules", help="which events wake which agent profile (no rule = nothing wakes; nothing is shipped)").add_subparsers(dest="sub2", required=True)
@@ -413,6 +433,9 @@ def build_parser():
     sh.add_argument("id", type=int)
     sh.add_argument("--version", type=int, default=None)
     t.add_parser("list").add_argument("--state", default=None, choices=thesis.STATES)
+    tc = t.add_parser("card", help="plain-text card (Spanish) for the person: verdict, plan, risk/reward, earnings, Counsel; read-only")
+    tc.add_argument("id", type=int)
+    tc.add_argument("--version", type=int, default=None)
 
     c = sub.add_parser("counsel", help="Counsel's verdict").add_subparsers(dest="sub", required=True)
     r = c.add_parser("record", help="record a verdict (JSON on stdin or --file) for the frozen version and hash")
@@ -466,6 +489,11 @@ def build_parser():
     ev.add_argument("--start", default=None, help="YYYY-MM-DD, first bar to read")
     ev.add_argument("--end", default=None, help="YYYY-MM-DD, last bar to read")
     ev.add_argument("--non-overlap-gap", type=int, default=None, help="minimum sessions between kept events (default: the horizon)")
+
+    lv = sub.add_parser("levels", help="read-only price anchors from DataFeeder bars <= as_of (ATR, SMAs, swings, 52w range, gaps, earnings date; numbers only)")
+    lv.add_argument("symbol")
+    lv.add_argument("--as-of", required=True, dest="as_of", help="YYYY-MM-DD; bars after it are never used; a future date is refused")
+    lv.add_argument("--benchmark", default=None, help="optional symbol for 20/60-session excess return (example, not a recommendation: SPY)")
 
     rd = sub.add_parser("radar", help="the sector radar: versioned profile, daily log, scoreboard, digest (pure code, the person's group)").add_subparsers(dest="sub", required=True)
     for nm, hp in (("run", "compute the radar for an as_of date from DataFeeder bars and append it to the log"), ("show", "the logged table (no feeder call)"),

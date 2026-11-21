@@ -164,7 +164,8 @@ def test_settings_show_lists_unset_values_and_set_rejects_garbage(run):
 def test_the_analyst_command_groups_cannot_reach_operator_or_counsel_moves():
     parser = cli.build_parser()
     thesis_cmds = _choices(parser, "thesis")
-    assert thesis_cmds == {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}
+    # `card` is the person's read-only plain-text view (no wake profile may run it: PROFILE_GROUPS)
+    assert thesis_cmds == {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list", "card"}
     assert _choices(parser, "counsel") == {"record"}
     assert _choices(parser, "operator") == {"present", "decide", "recheck", "stale", "expire"}
     assert _choices(parser, "filing") == {"pending", "confirm"}

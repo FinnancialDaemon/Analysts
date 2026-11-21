@@ -8,7 +8,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
 
 - Design, decisions, open questions: `docs/analyst.md`
 - Agent rules for this repo: `CLAUDE.md`
-- Skills: `skills/analyst/SKILL.md`, `skills/thesis/SKILL.md`
+- Skills: `skills/analyst/SKILL.md`, `skills/thesis/SKILL.md`, `skills/evaluar-idea/SKILL.md` (evaluate one of your ticker ideas end to end in an interactive session and show the card)
 
 ## Install and test
 
@@ -31,9 +31,13 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts settings set debounce_seconds 60      # likewise max_wakes_per_hour, max_wakes_per_day, wake_cost_cents, max_daily_cost_usd: any unset = nothing wakes
     analysts idea submit "your idea" | --file F    # publishes it to EventHub (token <home>/secrets/eventhub-manual.token); prints the idea ID
     analysts idea show ID | idea list              # status, the thesis, Counsel's verdict; Counsel is queued by the waker for every user idea
+    analysts thesis card ID [--version V]          # plain-text card in Spanish for you: ENTRAR / ESPERAR / NO ENTRAR, plan, risk/reward, earnings warning, Counsel
+    analysts idea card ID                          # the same card for the latest thesis of one of your ideas
+    analysts settings set capital_for_sizing N     # and risk_per_trade_pct P (0 < P <= 100): only with both does the card show a position size (display only, never stored; no default)
     analysts radar profile seed-example [--news-intensity-example] | set [--file F] | use V | show | list   # the sector radar's versioned, hashed profile (all numbers yours; nothing adopted by default; seed-example is a labelled example, not a recommendation)
     analysts radar intensity-check [--profile N --version V --horizons 20,60 --from D]   # RETRO pre-check of news intensity (counts from NewsFeeder /v1/counts, flagged retro; never writes the log)
     analysts radar run [--as-of D] | show | scoreboard [--version V] [--include-retro] | digest [--include-retro]     # pure code, no model, reads DataFeeder bars <= as_of; appends to an append-only daily log (one atomic run per version and as_of, with completeness metadata; a feeder error other than 404 aborts); scoreboard skips incomplete and retro dates by default; digest is plain text (no wake, no notify)
+    analysts levels NVDA --as-of 2026-11-20 [--benchmark SPY]   # read-only price anchors from DataFeeder bars <= as_of (ATR, SMAs, swings, 52w range, gaps, earnings date); numbers only; MCP tool get_levels
     analysts waker run | start | stop | status     # consumes EventHub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 
 Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --file ~/.analysts/secrets/datafeeder.token`):

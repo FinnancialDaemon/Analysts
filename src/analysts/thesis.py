@@ -10,7 +10,7 @@ Counsel's veto and the person's decision.
 import hashlib
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from analysts.errors import ThesisError
 
@@ -20,7 +20,8 @@ ORDER_KEYS = frozenset({"quantity", "qty", "shares", "order", "orders", "order_i
                         "leverage", "account", "broker", "side", "routing", "route", "venue", "time_in_force"})
 FIELDS = frozenset({"subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success",
                     "invalidation", "as_of", "evidence", "risks", "confidence", "rationale", "data_quality",
-                    "sample", "memory_claims", "trigger", "lens", "plan", "origin", "edge_assessment", "interpretation", "assumptions"})
+                    "sample", "memory_claims", "trigger", "lens", "plan", "origin", "edge_assessment", "interpretation", "assumptions",
+                    "recommendation", "earnings"})
 REQUIRED = ("subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success", "invalidation",
             "as_of", "evidence", "risks", "confidence", "rationale", "plan", "origin")
 PLAN_FIELDS = frozenset({"entry", "exit", "stop", "target", "entry_window_sessions", "max_holding_days"})
@@ -44,6 +45,11 @@ UNIVERSES = ("point_in_time", "current_constituents", "not_applicable")
 FLAGS = ("delayed", "unofficial", "time_estimated", "revised_possible", "small_sample", "stale", "survivorship_risk", "llm_memory", "no_min_sample")
 MAX_HORIZON = 60
 MAX_ASSUMPTIONS = 10
+RECOMMENDATIONS = ("enter", "wait", "avoid")     # enter: entry expected within the window; wait: only after wait_for; avoid: advise against
+RECOMMENDATION_FIELDS = frozenset({"action", "reason", "wait_for"})
+EARNINGS_FIELDS = ("next_report_date", "inside_window", "source")
+EARNINGS_SOURCES = ("datafeeder", "unknown")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z", re.ASCII)
 
 STATES = ("draft", "submitted_to_counsel", "disputed", "revising", "shelved", "withdrawn", "approved_by_counsel",
           "presented_to_user", "user_accepted", "user_declined", "expired")
@@ -196,6 +202,59 @@ def _plan(problems, plan, direction, metric=None):
                 problems.append(f"plan.{key} must be a whole number from 1 to {cap}")
             out[key] = v
     return out
+
+
+def _recommendation(problems, r):
+    """The Analyst's call on the plan: enter, wait (for a named condition) or avoid. Optional; absent in older theses."""
+    if not isinstance(r, dict):
+        problems.append("recommendation must be an object {action, reason, wait_for?}")
+        return None
+    extra = set(r) - RECOMMENDATION_FIELDS
+    if extra:
+        problems.append(f"recommendation: unknown fields {sorted(extra)}")
+    action = r.get("action")
+    if action not in RECOMMENDATIONS:
+        problems.append(f"recommendation.action must be one of {', '.join(RECOMMENDATIONS)}")
+    out = {"action": action, "reason": _text(problems, r.get("reason"), "recommendation.reason", 300)}
+    if action == "wait":
+        if "wait_for" not in r:
+            problems.append("recommendation.wait_for is required when action is wait: name the condition that must happen first")
+        else:
+            out["wait_for"] = _text(problems, r["wait_for"], "recommendation.wait_for", 300)
+    elif "wait_for" in r and action in RECOMMENDATIONS:
+        problems.append(f"recommendation.wait_for is only allowed when action is wait (not {action})")
+    return out
+
+
+def _earnings(problems, e):
+    """The next earnings report as the levels tool gave it at as_of. Optional; absent in older theses."""
+    if not isinstance(e, dict):
+        problems.append("earnings must be an object {next_report_date, inside_window, source}")
+        return None
+    extra = set(e) - set(EARNINGS_FIELDS)
+    if extra:
+        problems.append(f"earnings: unknown fields {sorted(extra)}")
+    for key in EARNINGS_FIELDS:
+        if key not in e:
+            problems.append(f"earnings.{key} is required (null when unknown, except source)")
+    date = e.get("next_report_date")
+    if date is not None:
+        ok = isinstance(date, str) and DATE_RE.match(date)
+        if ok:
+            try:
+                datetime.strptime(date, "%Y-%m-%d")
+            except ValueError:
+                ok = False
+        if not ok:
+            problems.append("earnings.next_report_date must be a date YYYY-MM-DD or null")
+    inside = e.get("inside_window")
+    if inside not in (True, False, None) or (inside is not None and not isinstance(inside, bool)):
+        problems.append("earnings.inside_window must be true, false or null")
+    elif date is None and inside is not None:
+        problems.append("earnings.inside_window must be null when next_report_date is null")
+    if e.get("source") not in EARNINGS_SOURCES:
+        problems.append(f"earnings.source must be one of {', '.join(EARNINGS_SOURCES)}")
+    return {key: e.get(key) for key in EARNINGS_FIELDS}
 
 
 def validate(content, *, now: datetime, min_sample_n=None) -> dict:
@@ -380,6 +439,16 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
                 problems.append(f"{key} must be an object with fields from {sorted(allowed)}")
             else:
                 out[key] = {k: _text(problems, x, f"{key}.{k}", 100) for k, x in v.items()}
+
+    if "recommendation" in content:
+        out["recommendation"] = _recommendation(problems, content["recommendation"])
+    if "earnings" in content:
+        out["earnings"] = _earnings(problems, content["earnings"])
+        nrd = (out["earnings"] or {}).get("next_report_date")
+        # the NEXT report is on or after as_of; one day of slack for a market-time as_of that is a day behind its UTC date
+        if as_of is not None and isinstance(nrd, str) and DATE_RE.match(nrd) and nrd < (as_of - timedelta(days=1)).date().isoformat():
+            problems.append(f"earnings.next_report_date is before as_of ({nrd} < {as_of.date().isoformat()}): it must be the next report on or "
+                            "after as_of (levels next_report_date), not the last one")
 
     if "small_sample" in flags and content.get("confidence") == "high":
         problems.append("confidence cannot be high with a small sample")

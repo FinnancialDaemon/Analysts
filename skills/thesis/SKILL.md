@@ -31,6 +31,8 @@ All commands read JSON from stdin (or `--file`) and print JSON.
         "quote": "short quote, at most 280 characters", "time_estimated": false}],
      "risks": ["a sector-wide selloff may continue"],
      "confidence": "medium",
+     "recommendation": {"action": "wait", "reason": "reward-to-risk 1.5 only if the close confirms above the 20-session swing high", "wait_for": "a daily close above 190"},
+     "earnings": {"next_report_date": "2026-11-19", "inside_window": true, "source": "datafeeder"},
      "rationale": "Your reasoning, in your own words. It is labelled llm_authored for every reader.",
      "sample": {"n": 40, "description": "gap-downs on single-name news in the list", "universe": "point_in_time"},
      "memory_claims": [],
@@ -54,7 +56,14 @@ All commands read JSON from stdin (or `--file`) and print JSON.
 - An `analysis_request` is not a thesis: the CLI refuses that trigger. Answer it with `analysts report save --kind analysis_request --title "..."`; it is not graded.
 
 Required: subject, instrument (`stock` or `etf`), direction (`long` or `short`), origin, claim, horizon_sessions (1-60), benchmark, success, invalidation, plan, as_of, evidence, risks, confidence, rationale.
-Optional: sample, memory_claims, data_quality, trigger, lens, edge_assessment, interpretation, assumptions (the last three are required for a user idea; both new fields are part of the content hash, so changing them is a new version).
+Optional: sample, memory_claims, data_quality, trigger, lens, edge_assessment, interpretation, assumptions (the last three are required for a user idea; both new fields are part of the content hash, so changing them is a new version), recommendation, earnings (optional for the code so older theses stay valid, but the `analyst` skill asks for both on every new thesis).
+
+## The call and the earnings date
+
+- `recommendation`: `{"action": "enter" | "wait" | "avoid", "reason": text (at most 300), "wait_for": text (at most 300)}`, no other keys. `wait_for` is required when the action is `wait` and refused otherwise.
+  `enter`: the plan's entry conditions are expected to be met within `entry_window_sessions`. `wait`: act only if the named condition happens first. `avoid`: you advise against acting; it is still a valid thesis, filed and shadow-tracked.
+- `earnings`: `{"next_report_date": "YYYY-MM-DD" or null, "inside_window": true | false | null, "source": "datafeeder" | "unknown"}`, all three keys, no others; `inside_window` must be null when the date is null; the date is the NEXT report (on or after `as_of`, the levels `next_report_date`), never `last_report_date`. Copy it from the levels report (`get_levels`); when its earnings status is unknown use source `unknown` and say so in `risks`.
+- Neither may carry a size: the person's card (`analysts thesis card ID`) computes a position size at display time from the person's own settings, and it is never stored in the thesis.
 
 Rules the CLI enforces (so write to them):
 - `success` is numbers: metric `excess_return` or `return`, `threshold_pct` above 0, `window_sessions` at most the horizon. "Goes up" is refused.
@@ -86,5 +95,6 @@ A refused draft prints every problem on stderr (exit 1): fix them all, do not re
 - Could the Registrar label it right or wrong, and simulate the plan, from prices alone, with no judgment? If not, the success rule or a condition is vague.
 - Did you write the risks and the invalidation before the case, and are they real? Is the stop where the claim is wrong, not just where it is convenient?
 - Is every evidence line something the services delivered, known by `as_of`?
+- Are entry, stop and target anchored to numbers from `get_levels` (swing, SMA, 52-week range, a stated ATR multiple), not round numbers? Do `recommendation` and `earnings` agree with the plan, the edge and the sample?
 - Does the claim survive "this is the base rate for any stock that gapped down"? If you cite a sample, is it large enough and point-in-time?
 - For a user idea: did you assess the edge as you would for your own, and say "weak" or "no edge" if that is what the data shows? Are `interpretation` and `assumptions` honest, and did you check the premise?

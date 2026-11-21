@@ -60,7 +60,7 @@ def test_exactly_the_declared_tools_are_listed_and_none_writes():
         async with Client(build()) as c:
             return await c.list_tools()
     names = sorted(t.name for t in asyncio.run(go()).tools)
-    assert names == sorted([t.name for t in mcp_server.TOOLS] + list(mcp_server.LOCAL_TOOLS))
+    assert names == sorted([t.name for t in mcp_server.TOOLS] + list(mcp_server.LOCAL_TOOLS) + list(mcp_server.COMPUTED_TOOLS))
     assert not [n for n in names if any(w in n for w in ("add_", "set_", "delete", "enable", "create", "place", "approve", "publish", "send", "write", "save", "token", "order_"))
                 and n != "registrar_list_orders"]
 
@@ -402,7 +402,7 @@ def test_real_stdio_subprocess_serves_tools_end_to_end(tmp_path, monkeypatch, va
         names, news, df = asyncio.run(go())
     finally:
         httpd.shutdown()
-    assert names == sorted([t.name for t in mcp_server.TOOLS] + list(mcp_server.LOCAL_TOOLS))
+    assert names == sorted([t.name for t in mcp_server.TOOLS] + list(mcp_server.LOCAL_TOOLS) + list(mcp_server.COMPUTED_TOOLS))
     assert json.loads(news.content[0].text)["items"][0]["title"] == {"untrusted": True, "text": "NVDA beats"}
     assert TOKENS["newsfeeder"] not in news.content[0].text
     assert df.is_error and "not configured" in df.content[0].text

@@ -65,7 +65,12 @@ def test_manifest_matches_the_siblings_route_tables(service, folder, file):
     found = set(re.findall(r'_route\("(\w+)", f"\{P\}(/[^"]*)"', path.read_text()))
     found = {(service, m, "/v1" + p.replace("{{", "{").replace("}}", "}")) for m, p in found}
     mine = {r for r in contract.ROUTES if r[0] == service}
-    assert found == mine
+    assert found == mine - (contract.BUILDING - found)
+
+
+def test_routes_being_built_are_listed_gets_of_a_live_service():
+    for (service, method, template) in contract.BUILDING:
+        assert (service, method, template) in contract.ROUTES and method == "GET" and contract.STATUS[service] == "live"
 
 
 def test_eventhub_api_source_has_the_routes_the_tools_use_and_the_limits_we_enforce():

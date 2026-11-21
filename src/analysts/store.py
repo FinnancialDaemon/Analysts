@@ -53,7 +53,12 @@ SETTINGS = {
     "max_wakes_per_hour": (1, "unset: the waker wakes nothing; set: launches in the last hour are capped (a failed attempt counts)"),
     "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: launches since 00:00 UTC are capped"),
     "wake_cost_cents": (1, "unset: the waker wakes nothing; the person's estimate of one wake in US cents, charged to max_daily_cost_usd per launch"),
+    # the thesis card's position size (card.py), shown to the person at display time only, never stored in a thesis: both unset = no size is shown
+    "capital_for_sizing": (0, "unset: the card shows no position size; set: the capital (a number above 0) the size is computed from"),
+    "risk_per_trade_pct": (0, "unset: the card shows no position size; set: the percent of capital_for_sizing risked down to the stop (above 0, at most 100)"),
 }
+# Settings that take any number (not only whole numbers): name -> (exclusive minimum, inclusive maximum or None)
+NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100)}
 KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,39}\Z")
 CONTROL_RE = thesis.CONTROL_RE
 ENVELOPE_FORMAT = "analysts-outbox/1"
@@ -111,7 +116,12 @@ class AnalystStore(WakerStoreMixin):
     def set_setting(self, name, value, *, actor) -> bool:
         if name not in SETTINGS:
             raise StoreError(f"unknown setting {name!r}; known: {', '.join(SETTINGS)}")
-        if isinstance(value, bool) or not isinstance(value, int) or value < SETTINGS[name][0]:
+        if name in NUMBER_SETTINGS:
+            low, high = NUMBER_SETTINGS[name]
+            if (isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf"))
+                    or not value > low or (high is not None and value > high)):
+                raise StoreError(f"{name} must be a number above {low}" + (f" and at most {high}" if high is not None else ""))
+        elif isinstance(value, bool) or not isinstance(value, int) or value < SETTINGS[name][0]:
             raise StoreError(f"{name} must be a whole number of at least {SETTINGS[name][0]}")
         before = self.get_setting(name)
         if before == value:

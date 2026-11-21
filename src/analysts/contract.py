@@ -23,6 +23,7 @@ ROUTES = (
     ("datafeeder", "GET", "/v1/levels"),
     ("datafeeder", "GET", "/v1/futures"),
     ("datafeeder", "GET", "/v1/lookup"),
+    ("datafeeder", "GET", "/v1/earnings"),
     ("newsfeeder", "GET", "/v1/health"),
     ("newsfeeder", "GET", "/v1/news"),
     ("newsfeeder", "GET", "/v1/news/search"),
@@ -43,3 +44,7 @@ ROUTES = (
     ("eventhub", "GET", "/v1/kinds"),
     ("eventhub", "GET", "/v1/watch"),
 )
+# Routes a sibling is building now: the comparison with the sibling's source accepts their absence until they land (then they must match).
+# Empty since DataFeeder GET /v1/earnings landed (2026-11-21); that route is read only by `levels` (CLI and get_levels), which treats a 404
+# or any failure as earnings status unknown.
+BUILDING = frozenset()

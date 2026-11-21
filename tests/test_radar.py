@@ -224,7 +224,7 @@ def test_output_carries_profile_identity_every_number_and_no_verdict():
     p = radar.validate_profile(CFG)
     res = radar.compute_radar(p, series_basic(), "2026-12-31")
     assert res["profile"] == {"name": "t", "hash": radar.profile_hash(p), "note": "test profile"}
-    assert res["news_intensity"].startswith("not computed") and any("news" in c for c in res["caveats"])
+    assert res["news_intensity"] == "not configured" and any("news" in c for c in res["caveats"])
     assert any("in-sample" in c or "not a forecast" in c for c in res["caveats"])
     flat = json.dumps(res).lower()
     for word in ("buy", "sell", "recommend", "should", "bullish", "bearish"):

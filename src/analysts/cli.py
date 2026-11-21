@@ -7,7 +7,7 @@
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set                                                                       (politics; never allow-listed for an agent)
     idea     : idea submit|show|list                                                                   (the person's own ideas to the hub; no wake profile may run it)
-    radar    : radar run|show|scoreboard|digest|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
+    radar    : radar run|show|scoreboard|digest|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     agents   : mcp                                                                                     (read-only tools, optional extra)
@@ -478,8 +478,15 @@ def build_parser():
         if nm != "scoreboard":
             r.add_argument("--as-of", default=None, dest="as_of", help="YYYY-MM-DD (run: default today UTC, bars after it are never used; show/digest: default the latest logged)")
         r.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")
+    ic = rd.add_parser("intensity-check", help="RETRO pre-check of news intensity: does the top-intensity sector's forward excess return beat all sectors and a random control (never written to the scoreboard)")
+    ic.add_argument("--profile", default=None, help="a profile NAME (with --version N: that version; alone: its latest)")
+    ic.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")
+    ic.add_argument("--horizons", default=None, help="forward horizons in sessions, like 20,60 (default: the profile's)")
+    ic.add_argument("--from", default=None, dest="start", help="YYYY-MM-DD first session to study (default: one year before today)")
     rp2 = rd.add_parser("profile", help="the versioned, hashed radar profile in analysts.db (all numbers are yours; nothing is adopted by default)").add_subparsers(dest="sub2", required=True)
-    rp2.add_parser("seed-example", help="store AND adopt the labelled example profile (example, not a recommendation); explicit only")
+    se = rp2.add_parser("seed-example", help="store AND adopt the labelled example profile (example, not a recommendation); explicit only")
+    se.add_argument("--news-intensity-example", action="store_true", dest="news_intensity_example",
+                    help="also add the labelled example news_intensity block (B=30, min_baseline=3, min_baseline_days=15, etf_plus_names, relative on): example, not a recommendation")
     ps = rp2.add_parser("set", help="store a profile as a new version (JSON on stdin or --file) and adopt it")
     ps.add_argument("--file", default=None)
     rp2.add_parser("use", help="adopt an existing version").add_argument("version")

@@ -22,6 +22,7 @@ ROUTES = (
     ("datafeeder", "GET", "/v1/lists/{name}"),
     ("datafeeder", "GET", "/v1/levels"),
     ("datafeeder", "GET", "/v1/futures"),
+    ("datafeeder", "GET", "/v1/lookup"),
     ("newsfeeder", "GET", "/v1/health"),
     ("newsfeeder", "GET", "/v1/news"),
     ("newsfeeder", "GET", "/v1/news/search"),
@@ -30,6 +31,8 @@ ROUTES = (
     ("newsfeeder", "GET", "/v1/sources"),
     ("newsfeeder", "GET", "/v1/lists"),
     ("newsfeeder", "GET", "/v1/lists/{name}"),
+    ("newsfeeder", "GET", "/v1/counts"),
+    ("newsfeeder", "GET", "/v1/lookup"),
     # EventHub API v1 (src/eventhub/api.py)
     ("eventhub", "GET", "/v1/health"),
     ("eventhub", "GET", "/v1/events"),

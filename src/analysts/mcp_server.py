@@ -84,6 +84,9 @@ MAX_NOTE_CHARS = 20000
 
 # REST routes (service, template) with no tool, with the reason. A test requires a tool or a reason for every route in contract.ROUTES.
 NOT_EXPOSED = {
+    ("datafeeder", "/v1/lookup"): "Only lists the symbols the person fetched once by hand (`datafeeder lookup`); they are not maintained, so an agent must not mistake them for collected data.",
+    ("newsfeeder", "/v1/lookup"): "Only lists the person's one-time news lookups (a cost log); the lookup itself is a CLI action of the person, never an agent tool.",
+    ("newsfeeder", "/v1/counts"): "Vendor daily mention counts for the radar's news intensity: read only by the person's `analysts radar` commands (pure code), never by an agent session.",
     ("eventhub", "/v1/events/stream"): "SSE push: agents are sessions and hold no stream open; waking is the waker's job (EventHub design section 5).",
     ("eventhub", "/v1/cursor"): "A consumer cursor belongs to the waker's token: an agent neither reads nor moves it, and the POST is a write.",
 }

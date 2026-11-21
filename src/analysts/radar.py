@@ -12,7 +12,9 @@ Signals (closes only, from DataFeeder over loopback REST, GET /v1/bars; only bar
   trend              ETF close against its fast and slow simple averages; breadth = share of the person's names (sector map) above their OWN average.
   rotation           rank change over `rotation_sessions` (positive = moved up). `rank_change_flag` only shows |change| >= rank_change_n; it gates nothing.
   context only       ratios and levels from the profile; reported, never scored.
-  news intensity     NOT computed: NewsFeeder tag coverage is not verifiable from here, so it is left out and said so.
+  news intensity     OPTIONAL profile block `news_intensity` (see news_intensity.py): vendor daily mention counts read from NewsFeeder GET /v1/counts, today's count against the
+                     median and MAD of the previous B sessions, per sector, for the symbol sets `etf` and `etf_plus_names`; CONTEXT ONLY (never changes a rank or a score).
+                     A profile without the block runs exactly as before and says 'not configured'; if NewsFeeder cannot be read the radar still runs and says why.
 Output: a table with every number, profile name and hash, as_of, staleness and caveats. There is no prose verdict.
 
 Log and scoreboard: every run appends the ranked sectors to `radar_log` (atomic per version+as_of: a rerun is ignored whole; `radar_meta` records completeness, unavailable list, staleness, retro; append-only triggers). The scoreboard reads
@@ -30,6 +32,7 @@ import statistics
 import sys
 from datetime import date, timedelta
 
+from analysts import news_intensity as ni
 from analysts import study
 from analysts.errors import AnalystsError
 from analysts.store import AnalystStore
@@ -39,8 +42,8 @@ NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,39}\Z")
 ROUND = 10
 REQUIRED = ("name", "benchmark", "sectors", "rank_window", "windows", "trend_averages", "breadth_average", "rotation_sessions", "rank_change_n", "min_sample_n",
             "forward_horizons", "stale_days", "n_boot", "ci_level", "control_seed", "control_draws", "context_ratios", "context_levels", "sector_map")
-OPTIONAL = ("note",)
-RADAR_TABLES = ("radar_profiles", "radar_adopted", "radar_log", "radar_runs", "radar_meta")
+OPTIONAL = ("note", "news_intensity")
+RADAR_TABLES = ("radar_profiles", "radar_adopted", "radar_log", "radar_runs", "radar_meta", "radar_news")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS radar_profiles (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, version INTEGER NOT NULL, hash TEXT NOT NULL UNIQUE,
@@ -53,6 +56,8 @@ CREATE TABLE IF NOT EXISTS radar_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at 
 CREATE TABLE IF NOT EXISTS radar_meta (id INTEGER PRIMARY KEY AUTOINCREMENT, version_hash TEXT NOT NULL REFERENCES radar_profiles(hash), as_of TEXT NOT NULL,
   requested_as_of TEXT NOT NULL, universe_size INTEGER NOT NULL, n_ranked INTEGER NOT NULL, unavailable TEXT NOT NULL, staleness TEXT NOT NULL,
   logged_at TEXT NOT NULL, complete INTEGER NOT NULL, retro INTEGER NOT NULL, migrated INTEGER NOT NULL DEFAULT 0, UNIQUE (version_hash, as_of));
+CREATE TABLE IF NOT EXISTS radar_news (id INTEGER PRIMARY KEY AUTOINCREMENT, version_hash TEXT NOT NULL REFERENCES radar_profiles(hash), as_of TEXT NOT NULL,
+  set_name TEXT NOT NULL, symbol TEXT NOT NULL, data TEXT NOT NULL, logged_at TEXT NOT NULL, UNIQUE (version_hash, as_of, set_name, symbol));
 """ + "\n".join(f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} BEGIN SELECT RAISE(ABORT, 'append-only: {t}'); END;"
                 for t in RADAR_TABLES for op in ("UPDATE", "DELETE"))
 
@@ -163,7 +168,7 @@ def validate_profile(cfg):
             if n in seen_names:
                 raise AnalystsError(f"profile sector_map lists {n} more than once (within or across sectors); each ticker belongs to one list")
             seen_names.add(n)
-    return {
+    out = {
         "name": cfg["name"], "note": note, "benchmark": _sym("benchmark", cfg["benchmark"]), "sectors": sectors, "rank_window": rank_window, "windows": windows,
         "trend_averages": _pair("trend_averages", cfg["trend_averages"], 1, 504), "breadth_average": _int("breadth_average", cfg["breadth_average"], 1, 504),
         "rotation_sessions": _int("rotation_sessions", cfg["rotation_sessions"], 1, 252), "rank_change_n": _int("rank_change_n", cfg["rank_change_n"], 1, 50),
@@ -174,25 +179,31 @@ def validate_profile(cfg):
         "context_ratios": [[_sym("context_ratios", a), _sym("context_ratios", b)] for a, b in ratios],
         "context_levels": [_sym("context_levels", s) for s in levels], "sector_map": out_map,
     }
+    if "news_intensity" in cfg:                    # optional; a profile without the block keeps its exact old canonical form and hash
+        out["news_intensity"] = ni.validate_block(cfg["news_intensity"])
+    return out
 
 
 def profile_hash(cfg):
     return hashlib.sha256(json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def example_profile():
+def example_profile(news_intensity=False):
     smap = {
         "XLK": "AAPL MSFT NVDA AVGO ORCL CSCO IBM AMD QCOM MU AMAT LRCX INTC MRVL ON DELL HPQ CRWD CRDO SNDK ARM TSM NBIS IREN SKHY P".split(),
         "XLC": "GOOGL META DIS".split(), "XLY": "AMZN TSLA ORLY MELI SONY MNSO BJRI".split(), "XLP": "COST WMT PG PEP DLTR".split(),
         "XLE": "XOM CVX VLO SHEL".split(), "XLU": "DUK NEE VST IBDRY".split(), "XLV": "JNJ LLY PFE UNH MRNA HIMS".split(), "XLI": "HON RKLB".split(),
         "XLF": [], "XLB": [], "XLRE": [],
     }
-    return {
+    prof = {
         "name": "example", "note": EXAMPLE_NOTE, "benchmark": "SPY", "sectors": "XLB XLC XLE XLF XLI XLK XLP XLRE XLU XLV XLY".split(), "rank_window": 60,
         "windows": [20, 60], "trend_averages": [50, 200], "breadth_average": 50, "rotation_sessions": 20, "rank_change_n": 3, "min_sample_n": 30,
         "forward_horizons": [20, 60], "stale_days": 4, "n_boot": 2000, "ci_level": 0.9, "control_seed": 20261120, "control_draws": 200,
         "context_ratios": [["XLY", "XLP"], ["QQQ", "SPY"], ["RSP", "SPY"]], "context_levels": ["_VIX"], "sector_map": smap,
     }
+    if news_intensity:                             # a labelled example seed (explicit flag only), never adopted by default
+        prof["news_intensity"] = ni.example_block()
+    return prof
 
 
 def _prof(row):
@@ -389,7 +400,8 @@ def compute_radar(cfg, series, requested_as_of, notes=()):
     caveats = [
         "closes only; in-sample and descriptive: a table of numbers, not a forecast and not an instruction to act",
         "sector momentum and relative strength are crowded signals; the scoreboard exists to measure whether this profile has any edge",
-        "news intensity is not computed: NewsFeeder tag coverage is not verified, so it is left out",
+        "news intensity not configured: this profile has no news_intensity block" if not cfg.get("news_intensity") else
+        "news intensity is context only and never changes a rank or a score (see the news_intensity section)",
         f"ranked on the {cfg['rank_window']}-session relative strength against {cfg['benchmark']}; rank_change is positive when a sector moved up",
         "context metrics are shown but never scored; breadth uses the person's own names only (survivorship: current names)",
         f"profile {cfg['name']} version hash {profile_hash(cfg)[:12]}: any change of a number is a new version with its own log and scoreboard",
@@ -407,7 +419,7 @@ def compute_radar(cfg, series, requested_as_of, notes=()):
         "parameters": {k: cfg[k] for k in ("benchmark", "windows", "rank_window", "trend_averages", "breadth_average", "rotation_sessions", "rank_change_n")},
         "universe_size": len(cfg["sectors"]), "n_ranked": len(now), "n_ranked_then": n_then,
         "table": rows, "unavailable": bad, "context": _context(cfg, series, bench, day),
-        "news_intensity": "not computed: tag coverage not verifiable", "caveats": caveats,
+        "news_intensity": "not configured" if not cfg.get("news_intensity") else "pending", "caveats": caveats,
     }
 
 
@@ -437,6 +449,7 @@ def log_run(db, prof, res, clock, *, requested, actor, retro=False):
                        "VALUES (?,?,?,?,?,?,?,?,?,?)",
                        (prof["hash"], res["as_of"], requested, universe, n, json.dumps(res.get("unavailable") or [], sort_keys=True),
                         json.dumps(res.get("staleness") or {}, sort_keys=True), now.isoformat(), int(complete), int(bool(retro))))
+            _log_news(db, prof, res, now)
             out = {"inserted": n, "existing": 0, "complete": bool(complete), "ignored": False}
         db.execute("INSERT INTO radar_runs (at, version_hash, as_of, requested_as_of, inserted, existing, actor) VALUES (?,?,?,?,?,?,?)",
                    (now.isoformat(), prof["hash"], res["as_of"], requested, out["inserted"], out["existing"], actor))
@@ -444,6 +457,36 @@ def log_run(db, prof, res, clock, *, requested, actor, retro=False):
     except Exception:
         db.execute("ROLLBACK")
         raise
+    return out
+
+
+def _log_news(db, prof, res, now):
+    """Append-only intensity rows of a FIRST run (same transaction as the log rows): one status row (set_name '', symbol '*') and one row per set and sector.
+    Nothing is written for a profile without the block; a run where NewsFeeder could not be read records the reason (never zeros)."""
+    n = res.get("news_intensity")
+    if not isinstance(n, dict):
+        return
+    ins = "INSERT INTO radar_news (version_hash, as_of, set_name, symbol, data, logged_at) VALUES (?,?,?,?,?,?)"
+    head = {k: v for k, v in n.items() if k != "sets"}
+    db.execute(ins, (prof["hash"], res["as_of"], "", "*", json.dumps(head, sort_keys=True), now.isoformat()))
+    for set_name, sectors in (n.get("sets") or {}).items():
+        for sym, row in sectors.items():
+            db.execute(ins, (prof["hash"], res["as_of"], set_name, sym, json.dumps(row, sort_keys=True), now.isoformat()))
+
+
+def logged_news(db, version_hash, as_of):
+    """The logged intensity of one (version, as_of) in the shape `run` printed it; None when nothing was recorded."""
+    ensure_schema(db)
+    rows = db.execute("SELECT set_name, symbol, data FROM radar_news WHERE version_hash = ? AND as_of = ? ORDER BY id", (version_hash, as_of)).fetchall()
+    if not rows:
+        return None
+    out = {"sets": {}}
+    for r in rows:
+        d = json.loads(r["data"])
+        if r["symbol"] == "*":
+            out.update(d)
+        else:
+            out["sets"].setdefault(r["set_name"], {})[r["symbol"]] = d
     return out
 
 
@@ -540,6 +583,45 @@ def block_rule_text(cfg):
             f"start (h = each horizon, {', '.join(str(h) for h in cfg['forward_horizons'])}), so a block never spans more than h sessions whatever the gaps in the log")
 
 
+def _control(cfg, h, d, ex):
+    """The seeded random control of one date: the mean excess of `control_draws` seeded picks among the compared sectors."""
+    rng = random.Random(f"{cfg['control_seed']}:{h}:{d}")
+    pool = sorted(ex)
+    return math.fsum(ex[rng.choice(pool)] for _ in range(cfg["control_draws"])) / cfg["control_draws"]
+
+
+def _horizon_block(cfg, h, use):
+    """The statistics of one horizon from observations [{pos, top, all, ctl}]: shared by `scoreboard` and `intensity-check` (same bootstrap, same seeds).
+    Returns (block, n, diff_interval)."""
+    tops, alls, ctls = [o["top"] for o in use], [o["all"] for o in use], [o["ctl"] for o in use]
+    pos = [o["pos"] for o in use]
+    diff = [t - a for t, a in zip(tops, alls)]
+    seed = cfg["control_seed"] + h
+    top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
+    diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
+    n = len(tops)
+    return {
+        "n": n, "top": {**_stat(tops), "interval": top_ci}, "all_sectors": {"mean": _stat(alls)["mean"]},
+        "random_control": {"mean": _stat(ctls)["mean"], "seed": cfg["control_seed"], "draws": cfg["control_draws"], "informational": True},
+        "difference_top_minus_all": {"mean": _stat(diff)["mean"], "interval": diff_ci},
+        "difference_top_minus_control": {"mean": _stat([t - c for t, c in zip(tops, ctls)])["mean"]},
+        "interval_block_sessions": h, "interval_level": cfg["ci_level"],
+    }, n, diff_ci
+
+
+def _edge_reason(cfg, h, n, diff_ci):
+    if n < cfg["min_sample_n"]:
+        return f"horizon {h}: n={n} < min_sample_n={cfg['min_sample_n']}"
+    if diff_ci is None or diff_ci[0] <= 0:
+        return f"horizon {h}: interval for top-minus-all is {list(diff_ci) if diff_ci else None}, not above zero"
+    return None
+
+
+def _edge_line(cfg, reasons):
+    return ("no demonstrated edge yet" if reasons else
+            f"interval for top-minus-all is above zero at every horizon with n >= min_sample_n={cfg['min_sample_n']} (in-sample, one profile version, not a forecast)")
+
+
 def scoreboard(db, cfg, prof, series, include_retro=False):
     """series: symbol -> bars, covering the benchmark and the sectors, INCLUDING bars after the logged dates (forward returns are realised, not signals).
     Dates whose universe was incomplete are always excluded (reported); retro dates (a person-chosen past --as-of) only with include_retro."""
@@ -570,34 +652,19 @@ def scoreboard(db, cfg, prof, series, include_retro=False):
                 continue
             ex = {s: v for s, (v, _) in res.items()}
             top = min(by_day[d], key=lambda x: (x[1], x[0]))[0]
-            rng = random.Random(f"{cfg['control_seed']}:{h}:{d}")
-            pool = sorted(ex)
-            ctl = math.fsum(ex[rng.choice(pool)] for _ in range(cfg["control_draws"])) / cfg["control_draws"]
+            ctl = _control(cfg, h, d, ex)
             obs.append({"day": d, "retro": bool(complete[d]["retro"]), "pos": cal.idx[d], "top": ex[top], "all": math.fsum(ex.values()) / len(ex), "ctl": ctl})
         use = [o for o in obs if include_retro or not o["retro"]]
-        tops, alls, ctls = [o["top"] for o in use], [o["all"] for o in use], [o["ctl"] for o in use]
-        pos = [o["pos"] for o in use]
-        diff = [t - a for t, a in zip(tops, alls)]
-        seed = cfg["control_seed"] + h
-        top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
-        diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
-        n = len(tops)
+        block, n, diff_ci = _horizon_block(cfg, h, use)
         out[str(h)] = {
-            "n": n, "n_with_retro": len(obs), "n_without_retro": sum(not o["retro"] for o in obs), "pending_future": pending, "missing_data": missing,
-            "top": {**_stat(tops), "interval": top_ci}, "all_sectors": {"mean": _stat(alls)["mean"]},
-            "random_control": {"mean": _stat(ctls)["mean"], "seed": cfg["control_seed"], "draws": cfg["control_draws"], "informational": True},
-            "difference_top_minus_all": {"mean": _stat(diff)["mean"], "interval": diff_ci},
-            "difference_top_minus_control": {"mean": _stat([t - c for t, c in zip(tops, ctls)])["mean"]},
-            "interval_block_sessions": h, "interval_level": cfg["ci_level"],
+            **block, "n_with_retro": len(obs), "n_without_retro": sum(not o["retro"] for o in obs), "pending_future": pending, "missing_data": missing,
         }
-        if n < cfg["min_sample_n"]:
-            reasons.append(f"horizon {h}: n={n} < min_sample_n={cfg['min_sample_n']}")
-        elif diff_ci is None or diff_ci[0] <= 0:
-            reasons.append(f"horizon {h}: interval for top-minus-all is {list(diff_ci) if diff_ci else None}, not above zero")
+        why = _edge_reason(cfg, h, n, diff_ci)
+        if why:
+            reasons.append(why)
         if missing:
             reasons.append(f"horizon {h}: missing_data={missing} (sector bars missing for a logged date; not the same as forward bars not yet available)")
-    line = ("no demonstrated edge yet" if reasons else
-            f"interval for top-minus-all is above zero at every horizon with n >= min_sample_n={cfg['min_sample_n']} (in-sample, one profile version, not a forecast)")
+    line = _edge_line(cfg, reasons)
     late = sum(1 for m in metas.values() if m["retro"])
     return {
         "profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"]}, "as_of_dates_logged": len(metas), "as_of_dates_logged_late": late,
@@ -677,6 +744,8 @@ def run_radar(instance, db, clock, *, as_of=None, version=None, actor="person"):
     today = clock.now().date().isoformat()
     requested = explicit or today
     need = max(cfg["trend_averages"][1], cfg["windows"][1], cfg["breadth_average"]) + cfg["rotation_sessions"] + 5
+    if cfg.get("news_intensity"):
+        need = max(need, cfg["news_intensity"]["baseline_sessions"] + 5)
     start = (date.fromisoformat(requested) - timedelta(days=int(need * 1.5) + 40)).isoformat()
     feeder, quality = _feeder(instance), set()
     series = _fetch(feeder, _symbols(cfg), start, requested, quality, cfg["benchmark"])
@@ -692,6 +761,9 @@ def run_radar(instance, db, clock, *, as_of=None, version=None, actor="person"):
             res["caveats"].append(f"retro run: as_of {res['as_of']} is earlier than the latest completed session ({latest}) and was chosen with --as-of; it read today's stored "
                                   "bars, not point-in-time restated bars, and the scoreboard excludes it unless --include-retro")
     res["retro"] = retro
+    if cfg.get("news_intensity") and res["table"]:
+        res["news_intensity"] = _news_for_run(instance, cfg, series, res)
+        _news_caveats(res)
     res["logged"] = log_run(db, prof, res, clock, requested=requested, actor=actor, retro=retro)
     if res["logged"].get("logged") is False:
         res["caveats"].append("no sector could be ranked: nothing was logged and this run is not a look")
@@ -701,6 +773,51 @@ def run_radar(instance, db, clock, *, as_of=None, version=None, actor="person"):
     res["looks"] = looks(db, prof["hash"])
     res["profile"]["version"] = prof["version"]
     return res
+
+
+# ---- news intensity: run integration --------------------------------------------------------------------------------------
+def _news_symbols(cfg):
+    names = [n for etf in cfg["sectors"] for n in cfg["sector_map"].get(etf, [])]
+    return list(dict.fromkeys([*cfg["sectors"], *names]))
+
+
+def _news_client(instance):
+    return ni.CountsClient(instance.service_url("newsfeeder"), ni.read_token(instance.token_file("newsfeeder")))
+
+
+def _sets_to_compute(block):
+    return [s for s in ("etf", "etf_plus_names", "names") if s in ("etf", "etf_plus_names", block["symbol_set"])]
+
+
+def _news_for_run(instance, cfg, series, res):
+    """Counts for this as_of (one read), intensity for the sets `etf` and `etf_plus_names` (and the configured one). Never raises: if NewsFeeder cannot be read the
+    answer is {'status': 'unavailable', 'reason': ...} (never zeros)."""
+    block, day = cfg["news_intensity"], res["as_of"]
+    try:
+        start = (date.fromisoformat(day) - timedelta(days=int(block["baseline_sessions"] * 1.5) + 10)).isoformat()
+        rows, notes = _news_client(instance).counts(_news_symbols(cfg), start, day)
+    except AnalystsError as e:
+        return {"status": "unavailable", "reason": str(e), "caveat": ni.CAVEAT, "configured_set": block["symbol_set"]}
+    except Exception:                                                # defensive: the radar must never abort because of the news side
+        return {"status": "unavailable", "reason": "NewsFeeder counts could not be read (unexpected error)", "caveat": ni.CAVEAT, "configured_set": block["symbol_set"]}
+    ok, suspect = ni.index_rows(rows)
+    sessions = [d for d, _ in series[cfg["benchmark"]] if d <= day]
+    sets = {name: ni.compute_intensity(ok, suspect, cfg["sectors"], cfg["sector_map"], sessions, day, block, name) for name in _sets_to_compute(block)}
+    allr = [r for sec in sets.values() for r in sec.values()]
+    return {"status": "ok", "configured_set": block["symbol_set"], "params": block, "rows_read": len(rows), "sets": sets, "notes": notes, "caveat": ni.CAVEAT,
+            "flags": {"retro_used": any(r["retro_used"] for r in allr), "suspect_excluded": sum(r["suspect_excluded"] for r in sets[block["symbol_set"]].values())}}
+
+
+def _news_caveats(res):
+    n = res["news_intensity"]
+    if n["status"] != "ok":
+        res["caveats"].append(f"news intensity unavailable: {n['reason']} (the radar ran without it; nothing was recorded as zero)")
+        return
+    res["caveats"].append(ni.CAVEAT)
+    if n["flags"]["retro_used"]:
+        res["caveats"].append("news intensity used retro counts (backfilled rows; the vendor may have computed them with hindsight)")
+    if n["flags"]["suspect_excluded"]:
+        res["caveats"].append(f"news intensity excluded {n['flags']['suspect_excluded']} suspect-outage row(s) from the configured set")
 
 
 def run_scoreboard(instance, db, clock, *, version=None, include_retro=False):
@@ -716,6 +833,121 @@ def run_scoreboard(instance, db, clock, *, version=None, include_retro=False):
     return scoreboard(db, cfg, prof, series, include_retro)
 
 
+# ---- the retro pre-check ----------------------------------------------------------------------------------------------------
+CHECK_DEFAULT_DAYS = 365
+RETRO_STATEMENT = ("RETRO PRE-CHECK, not a live result: the counts are vendor history (backfilled rows may carry hindsight and are flagged), horizons overlap, "
+                   "and bars are today's stored bars. It reads and writes no scoreboard log and does not count as a look. Whatever it shows, only a live, logged "
+                   "profile version can be scored. It reports 4 combinations (2 symbol sets x z or relative) per horizon with no correction for multiple looks: one 'edge' among them "
+                   "is weak evidence; the vendor count of a day also includes articles published after that day's close.")
+
+
+def _check_profile(db, version, profile):
+    if version and profile:
+        return resolve(db, f"{profile}:{version}")
+    if profile:
+        v = db.execute("SELECT MAX(version) FROM radar_profiles WHERE name = ?", (profile,)).fetchone()[0]
+        if v is None:
+            raise AnalystsError(f"no radar profile named {profile!r}")
+        return resolve(db, f"{profile}:{v}")
+    return resolve(db, version) if version else require_active(db)
+
+
+def _parse_horizons(text, cfg):
+    if not text:
+        return list(cfg["forward_horizons"])
+    try:
+        hs = sorted({int(x) for x in str(text).split(",") if x.strip()})
+    except ValueError:
+        raise AnalystsError("--horizons must be whole numbers of sessions, like 20,60") from None
+    if not hs or len(hs) > 5 or any(h < 1 or h > 252 for h in hs):
+        raise AnalystsError("--horizons: 1 to 5 whole numbers from 1 to 252")
+    return hs
+
+
+def intensity_check(cfg, prof, series, rows, horizons, start, notes=()):
+    """Pure. series: benchmark and sector bars (with bars after `start`); rows: NewsFeeder counts for the sectors and their names. For every session from `start`
+    on: each sector's intensity_z (and sector-relative ratio) at that session, the top-intensity sector, and its forward excess return over `horizons`
+    against all compared sectors and a seeded random control, with the SAME helpers (_forward, _control, _horizon_block, block_bootstrap) as the scoreboard."""
+    block = cfg["news_intensity"]
+    bench = series[cfg["benchmark"]]
+    cal = _Cal(bench)
+    secmaps = {s: dict(series.get(s) or []) for s in cfg["sectors"]}
+    ok, suspect = ni.index_rows(rows)
+    days = [d for d in cal.dates if d >= start]
+    has_names = any(cfg["sector_map"].get(e) for e in cfg["sectors"])
+    sets = [x for x in ("etf", "etf_plus_names") if x == "etf" or has_names]
+    rankings = ["z"] + (["relative"] if block["compute_relative"] else [])
+    per_day = {name: [(d, ni.compute_intensity(ok, suspect, cfg["sectors"], cfg["sector_map"], cal.dates[:cal.idx[d] + 1], d, block, name)) for d in days]
+               for name in sets}
+    results = {}
+    for name in sets:
+        for key in rankings:
+            tops, skipped = [], 0
+            for d, secs in per_day[name]:
+                vals = {s: r[key] for s, r in secs.items() if r[key] is not None}
+                if len(vals) < ni.MIN_SECTORS_FOR_RELATIVE:
+                    skipped += 1
+                    continue
+                tops.append((d, min(vals, key=lambda s: (-vals[s], s)), sorted(vals)))
+            hz, reasons = {}, []
+            for h in horizons:
+                obs, pending, missing = [], 0, 0
+                for d, top, compared in tops:
+                    res = {s: _forward(series.get(s) or [], bench, d, h, cal, secmaps.get(s, {})) for s in compared}
+                    if any(st == "future" for _, st in res.values()):
+                        pending += 1
+                        continue
+                    if any(st == "missing" for _, st in res.values()):
+                        missing += 1
+                        continue
+                    ex = {s: v for s, (v, _) in res.items()}
+                    obs.append({"day": d, "pos": cal.idx[d], "top": ex[top], "all": math.fsum(ex.values()) / len(ex), "ctl": _control(cfg, h, d, ex)})
+                block_h, n, diff_ci = _horizon_block(cfg, h, obs)
+                hz[str(h)] = {**block_h, "pending_future": pending, "missing_data": missing}
+                why = _edge_reason(cfg, h, n, diff_ci)
+                if why:
+                    reasons.append(why)
+                if missing:
+                    reasons.append(f"horizon {h}: missing_data={missing} (sector bars missing for a date)")
+            results[f"{name}/{key}"] = {"symbol_set": name, "ranked_by": "intensity_z" if key == "z" else "relative_ratio", "days_with_a_top": len(tops),
+                                        "days_skipped_fewer_than_3_sectors": skipped, "horizons": hz, "edge_line": _edge_line(cfg, reasons), "edge_reasons": reasons}
+    retro_rows = sum(1 for r in rows if r["retro"])
+    return {
+        "profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"]}, "retro": True, "statement": RETRO_STATEMENT,
+        "from": start, "sessions_in_range": len(days), "horizons": list(horizons), "news_intensity_params": block,
+        "counts_rows": len(rows), "counts_rows_retro": retro_rows, "counts_rows_suspect_excluded": sum(1 for r in rows if r["suspect_outage"]),
+        "results": results, "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg),
+        "caveats": [ni.CAVEAT, "the top-intensity sector is compared with the mean of the sectors that had a value that day (at least 3); the interval is two-sided "
+                    "and the edge line only tests its lower bound above zero (a negative relation would not pass)",
+                    "forward windows of neighbouring dates overlap, so n overstates the independent evidence; blocks as long as the horizon in sessions are used",
+                    f"the random control ({cfg['control_draws']} seeded draws per date, seed {cfg['control_seed']}) is informational", *notes],
+    }
+
+
+def run_intensity_check(instance, db, clock, *, version=None, profile=None, horizons=None, start=None):
+    prof = _check_profile(db, version, profile)
+    cfg = prof["config"]
+    if not cfg.get("news_intensity"):
+        raise AnalystsError(f"profile {prof['name']} v{prof['version']} has no news_intensity block; add one (`radar profile set`, or "
+                            "`radar profile seed-example --news-intensity-example`) to run the pre-check")
+    hs = _parse_horizons(horizons, cfg)
+    today = clock.now().date()
+    first = _day("from", start) or (today - timedelta(days=CHECK_DEFAULT_DAYS)).isoformat()
+    block = cfg["news_intensity"]
+    bars_start = (date.fromisoformat(first) - timedelta(days=int(block["baseline_sessions"] * 1.5) + 15)).isoformat()
+    series = _fetch(_feeder(instance), [cfg["benchmark"], *cfg["sectors"]], bars_start, None, set(), cfg["benchmark"], what="intensity-check")
+    if cfg["benchmark"] not in series:
+        raise AnalystsError(f"no bars for {cfg['benchmark']} in DataFeeder; the pre-check needs its benchmark")
+    last = series[cfg["benchmark"]][-1][0]
+    try:
+        rows, notes = _news_client(instance).counts(_news_symbols(cfg), bars_start, last)
+    except AnalystsError as e:
+        raise AnalystsError(f"intensity-check aborted: {e}") from None
+    if not rows:
+        raise AnalystsError("intensity-check aborted: NewsFeeder returned no counts for these symbols and dates (backfill them first); nothing was computed")
+    return intensity_check(cfg, prof, series, rows, hs, first, notes)
+
+
 def show_logged(db, *, version=None, as_of=None):
     prof = resolve(db, version) if version else require_active(db)
     day = _day("as_of", as_of) or latest_as_of(db, prof["hash"])
@@ -724,7 +956,8 @@ def show_logged(db, *, version=None, as_of=None):
         raise AnalystsError(f"nothing logged for profile {prof['name']} ({prof['hash'][:12]})" + (f" on {day}" if as_of else "") + "; run `analysts radar run`")
     m = db.execute("SELECT universe_size, n_ranked, complete, retro FROM radar_meta WHERE version_hash = ? AND as_of = ?", (prof["hash"], day)).fetchone()
     return {"profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"], "note": prof["config"]["note"]}, "as_of": day,
-            "logged_at": rows[0]["logged_at"], "table": [r["row"] for r in rows], "looks": looks(db, prof["hash"]), "meta": dict(m) if m else None}
+            "logged_at": rows[0]["logged_at"], "table": [r["row"] for r in rows], "looks": looks(db, prof["hash"]), "meta": dict(m) if m else None,
+            "news_intensity": (logged_news(db, prof["hash"], day) or "not recorded for this date") if prof["config"].get("news_intensity") else "not configured"}
 
 
 # ---- the digest (plain text; no wake, no notification) ---------------------------------------------------------------------
@@ -734,6 +967,31 @@ def _pct(x):
 
 def _share(b):
     return "n/a" if b["share"] is None else f"{b['above']}/{b['counted']}"
+
+
+def _f(x, nd=2):
+    return "n/a" if x is None else f"{x:.{nd}f}"
+
+
+def _news_row(sector, r):
+    why = "" if r["ratio"] is not None else f" ({r['ratio_reason']})"
+    zw = "" if r["z"] is not None else f" ({r['z_reason']})" if r["ratio"] is not None else ""
+    rel = _f(r["relative"]) if r["relative"] is not None else f"n/a ({r['relative_reason']})" if r["relative_reason"] != "not_requested" else "-"
+    flags = ",".join(x for x, on in (("retro", r["retro_used"]), ("suspect", r["suspect_excluded"]), ("partial", bool(r["missing_symbols"]))) if on)
+    return (f"  {sector:<5} n={'n/a' if r['n_today'] is None else r['n_today']:>5} median={_f(r['median'], 1):>6} days={r['baseline_days_available']:>3} "
+            f"ratio={_f(r['ratio'])}{why} z={_f(r['z'])}{zw} rel={rel}" + (f" [{flags}]" if flags else ""))
+
+
+def _news_digest_lines(n):
+    if n is None or isinstance(n, str):
+        return [f"news intensity: {n or 'not configured'}"]
+    if n.get("status") != "ok":
+        return [f"news intensity: unavailable ({n.get('reason', 'no reason recorded')}); the radar ran without it"]
+    cs = n["configured_set"]
+    out = [f"news intensity (context only, never scored; configured set {cs}; the other set is in the log): {ni.CAVEAT}"]
+    for sector, r in n["sets"][cs].items():
+        out.append(_news_row(sector, r))
+    return out
 
 
 def digest_text(shown, sb, sb_error=None):
@@ -753,7 +1011,7 @@ def digest_text(shown, sb, sb_error=None):
         lines.append(f"{r['rank']:>4}  {r['symbol']:<5}  {_pct(r['rs_short']):>8}  {_pct(r['rs_long']):>8}  {_pct(r['dist_fast']):>7}  {_pct(r['dist_slow']):>7}  "
                      f"{_share(r['breadth']):>7}  {ch}")
     lines.append("* = rank change at or beyond the profile's rank_change_n. Context-only metrics are in `analysts radar run`; they are never scored.")
-    lines.append("news intensity: not computed (tag coverage not verified)")
+    lines.extend(_news_digest_lines(shown.get("news_intensity")))
     if sb is None:
         lines.append(f"scoreboard unavailable: {sb_error}")
         return "\n".join(lines) + "\n"
@@ -798,6 +1056,8 @@ def run(args, instance, clock, stdin, out, err):
             _emit(out, show_logged(db, version=args.version, as_of=args.as_of))
         elif sub == "scoreboard":
             _emit(out, run_scoreboard(instance, db, clock, version=args.version, include_retro=args.include_retro))
+        elif sub == "intensity-check":
+            _emit(out, run_intensity_check(instance, db, clock, version=args.version, profile=args.profile, horizons=args.horizons, start=args.start))
         elif sub == "digest":
             shown = show_logged(db, version=args.version, as_of=args.as_of)
             sb, why = None, None
@@ -816,7 +1076,7 @@ def run(args, instance, clock, stdin, out, err):
 def _profile(args, db, clock, stdin, out):
     sub2 = args.sub2
     if sub2 == "seed-example":
-        p = add_profile(db, example_profile(), clock, actor="person")
+        p = add_profile(db, example_profile(news_intensity=bool(getattr(args, "news_intensity_example", False))), clock, actor="person")
         adopt(db, p["hash"], clock, actor="person")
         _emit(out, {"profile": p["config"], "name": p["name"], "version": p["version"], "hash": p["hash"], "created": p["created"], "adopted": True,
                     "note": EXAMPLE_NOTE})

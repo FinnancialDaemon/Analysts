@@ -31,7 +31,8 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts settings set debounce_seconds 60      # likewise max_wakes_per_hour, max_wakes_per_day, wake_cost_cents, max_daily_cost_usd: any unset = nothing wakes
     analysts idea submit "your idea" | --file F    # publishes it to EventHub (token <home>/secrets/eventhub-manual.token); prints the idea ID
     analysts idea show ID | idea list              # status, the thesis, Counsel's verdict; Counsel is queued by the waker for every user idea
-    analysts radar profile seed-example | set [--file F] | use V | show | list   # the sector radar's versioned, hashed profile (all numbers yours; nothing adopted by default; seed-example is a labelled example, not a recommendation)
+    analysts radar profile seed-example [--news-intensity-example] | set [--file F] | use V | show | list   # the sector radar's versioned, hashed profile (all numbers yours; nothing adopted by default; seed-example is a labelled example, not a recommendation)
+    analysts radar intensity-check [--profile N --version V --horizons 20,60 --from D]   # RETRO pre-check of news intensity (counts from NewsFeeder /v1/counts, flagged retro; never writes the log)
     analysts radar run [--as-of D] | show | scoreboard [--version V] [--include-retro] | digest [--include-retro]     # pure code, no model, reads DataFeeder bars <= as_of; appends to an append-only daily log (one atomic run per version and as_of, with completeness metadata; a feeder error other than 404 aborts); scoreboard skips incomplete and retro dates by default; digest is plain text (no wake, no notify)
     analysts waker run | start | stop | status     # consumes EventHub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 

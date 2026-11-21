@@ -247,6 +247,14 @@ def test_client_splits_by_the_feeders_caps_and_never_returns_a_row_twice(news):
     assert [r["day"] for r in rows if r["symbol"] == "S0"] == ["2024-01-02", "2026-03-02"]
 
 
+def test_client_asks_in_the_feeders_canonical_form_and_hands_back_the_profile_symbol(news):
+    """The feeder stores BRK.B as BRK-B; the profile may spell it BRK.B. Rows come back under the profile's own spelling and are not refused."""
+    news.counts = {("BRK-B", "2026-03-02"): 5, ("XLE", "2026-03-02"): 7}
+    rows, _ = news.client().counts(["BRK.B", "XLE"], "2026-03-01", "2026-03-31")
+    assert [(r["symbol"], r["count"]) for r in rows] == [("BRK.B", 5), ("XLE", 7)]
+    assert "symbols=BRK-B%2CXLE" in news.seen[0]
+
+
 def test_client_errors_are_typed_and_never_carry_the_token(news):
     c = news.client()
     news.status = 500
@@ -645,16 +653,30 @@ def test_missing_as_zero_never_turns_a_suspect_day_into_zero():
     assert r["baseline_days_available"] == 6 and r["suspect_excluded"] >= 1
 
 
-def test_missing_as_zero_names_without_a_row_today_are_zero_today_when_covered_later():
+def test_missing_as_zero_the_span_ends_at_as_of_so_a_quiet_day_is_unknown_even_if_rows_exist_later():
+    """Point in time: at as_of the feeder holds no later row, so a name with no row on as_of is unknown (not 0) however much data follows it in a retro check."""
     c = {}
     for i in range(1, 10):
         c[("E", SESS[i])] = 10
         if i != 8:
-            c[("N", SESS[i])] = 2                                    # N has rows around as_of (session 8) but none on it: a quiet day
+            c[("N", SESS[i])] = 2                                    # N has a row on session 9 (after as_of 8) but none on 8
     p = {**PZ, "symbol_set": "etf_plus_names"}
     ok, sus = ni.index_rows(rows_of(c))
     r = ni.sector_intensity(ok, sus, ["E", "N"], SESS, SESS[8], p)
-    assert r["symbols_used"] == 2 and r["n_today"] == 10 and r["missing_symbols"] == []
+    assert r["symbols_used"] == 1 and r["n_today"] == 10 and r["missing_symbols"] == ["N"]
+    live = {k: v for k, v in c.items() if k[1] <= SESS[8]}           # what a live run on session 8 would have read
+    ok2, sus2 = ni.index_rows(rows_of(live))
+    assert ni.sector_intensity(ok2, sus2, ["E", "N"], SESS, SESS[8], p) == r
+
+
+def test_missing_as_zero_future_rows_never_change_a_result():
+    c = series_counts(today=6, base=[8, 9, 10, 11, 12, 10, 10])
+    del c[("X", SESS[3])]
+    full = {**c, ("X", SESS[10]): 50, ("X", SESS[11]): 60}
+    assert one(full, p=PZ) == one(c, p=PZ)
+    c_no_today = {k: v for k, v in c.items() if k[1] != SESS[8]}
+    full_no_today = {**c_no_today, ("X", SESS[10]): 50}
+    assert one(full_no_today, p=PZ) == one(c_no_today, p=PZ)
 
 
 def test_the_block_accepts_missing_as_zero_and_the_hash_is_unchanged_when_absent():
@@ -675,3 +697,15 @@ def test_a_token_file_with_non_text_bytes_is_a_clean_auth_error(tmp_path):
 def test_caveats_name_the_calendar_day_count_and_the_retro_check_the_multiple_looks():
     assert "calendar-day" in ni.CAVEAT and "after the close" in ni.CAVEAT
     assert "4 combinations" in radar.RETRO_STATEMENT and "multiple" in radar.RETRO_STATEMENT
+
+
+def test_min_baseline_whole_float_hashes_like_the_int():
+    from analysts import news_intensity as ni
+    a = ni.example_block(); b = dict(a); b["min_baseline"] = 3.0
+    assert ni.validate_block(a) == ni.validate_block(b)
+    assert str(ni.validate_block(b)["min_baseline"]) == "3"
+
+
+def test_caveat_says_retro_runs_read_revised_counts():
+    from analysts import news_intensity as ni
+    assert "latest (possibly revised or backfilled)" in ni.CAVEAT

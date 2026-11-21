@@ -486,7 +486,7 @@ def build_parser():
     rp2 = rd.add_parser("profile", help="the versioned, hashed radar profile in analysts.db (all numbers are yours; nothing is adopted by default)").add_subparsers(dest="sub2", required=True)
     se = rp2.add_parser("seed-example", help="store AND adopt the labelled example profile (example, not a recommendation); explicit only")
     se.add_argument("--news-intensity-example", action="store_true", dest="news_intensity_example",
-                    help="also add the labelled example news_intensity block (B=30, min_baseline=3, min_baseline_days=15, etf_plus_names, relative on): example, not a recommendation")
+                    help="also add the labelled example news_intensity block (B=30, min_baseline=3, min_baseline_days=15, etf_plus_names, relative on, missing_as_zero on): example, not a recommendation")
     ps = rp2.add_parser("set", help="store a profile as a new version (JSON on stdin or --file) and adopt it")
     ps.add_argument("--file", default=None)
     rp2.add_parser("use", help="adopt an existing version").add_argument("version")

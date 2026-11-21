@@ -29,7 +29,7 @@ MAX_ROWS = 60_000
 TIMEOUT = 10.0
 CAVEAT = ("news intensity = vendor mention counts (EODHD): includes boilerplate and multi-ticker articles, not relevance; context only, never scored; "
           "each count is a vendor calendar-day count (likely UTC) and includes articles published after the close of that day, so it is not a point-in-time view of the session; "
-          "retro rows (backfilled, possible vendor hindsight) and suspect-outage rows are flagged, suspect rows are excluded; days with no row are missing, not zero (unless the profile sets missing_as_zero: then a day with no row INSIDE the span the vendor reported for that symbol counts as 0, because the vendor omits quiet days)")
+          "retro runs (--as-of in the past) read the latest (possibly revised or backfilled) version of each count, not the version known then; retro rows (backfilled, possible vendor hindsight) and suspect-outage rows are flagged, suspect rows are excluded; days with no row are missing, not zero (unless the profile sets missing_as_zero: then a day with no row INSIDE the span the vendor reported for that symbol counts as 0, because the vendor omits quiet days)")
 
 
 # ---- errors (typed; messages never carry the token) ---------------------------------------------------------------------
@@ -77,6 +77,8 @@ def validate_block(b):
         raise AnalystsError("profile news_intensity.min_baseline_days cannot exceed baseline_sessions")
     if not isinstance(b["compute_relative"], bool):
         raise AnalystsError("profile news_intensity.compute_relative must be true or false")
+    if isinstance(mb, float) and mb.is_integer():
+        mb = int(mb)                      # 3 and 3.0 mean the same: one hash, one profile version
     out = {"symbol_set": b["symbol_set"], "baseline_sessions": b["baseline_sessions"], "min_baseline": mb,
            "min_baseline_days": b["min_baseline_days"], "compute_relative": b["compute_relative"]}
     if "missing_as_zero" in b:
@@ -109,14 +111,21 @@ def index_rows(rows):
     return ok, suspect
 
 
-def _cell(ok, suspect, s, d, zero):
+def _span(ok, s, as_of):
+    """(first, last) usable day of symbol `s` among the days <= as_of, or None. Rows after as_of are never read: at as_of the feeder holds none."""
+    days = [d for d in ok.get(s, {}) if d <= as_of]
+    return (min(days), max(days)) if days else None
+
+
+def _cell(ok, suspect, s, d, zero, span=None):
     """The usable (count, retro) of symbol `s` on day `d`, or None when unknown. With `zero` (profile missing_as_zero) a day with no row counts as 0
-    ONLY inside the span the vendor reported for that symbol (first to last usable row): the vendor omits quiet days (never sends a 0 row), but a day
-    before its first row or after its last is unknown, not zero. A suspect-outage day is never a zero."""
+    ONLY inside the span the vendor reported for that symbol up to as_of (first to last usable row, `span`): the vendor omits quiet days (never sends a 0 row),
+    but a day before its first row or after its last is unknown, not zero (so a quiet as_of day is unknown, however many rows follow in a retro check).
+    A suspect-outage day is never a zero."""
     rows = ok.get(s, {})
     if d in rows:
         return rows[d]
-    if zero and rows and d not in suspect.get(s, ()) and min(rows) < d < max(rows):
+    if zero and span is not None and d not in suspect.get(s, ()) and span[0] < d < span[1]:
         return (0, False)
     return None
 
@@ -154,16 +163,17 @@ def sector_intensity(ok, suspect, symbols, sessions, as_of, p):
     window = [*prev, as_of]
     suspect_n = sum(1 for s in symbols for d in window if d in suspect.get(s, ()))
     zero = bool(p.get("missing_as_zero"))
-    R = [s for s in symbols if _cell(ok, suspect, s, as_of, zero) is not None]
+    spans = {s: _span(ok, s, as_of) for s in symbols} if zero else {}
+    R = [s for s in symbols if _cell(ok, suspect, s, as_of, zero, spans.get(s)) is not None]
     base.update(suspect_excluded=suspect_n, symbols_used=len(R), missing_symbols=[s for s in symbols if s not in R])
     if not R:
         return {**base, "ratio_reason": "no_data_today", "z_reason": "no_data_today"}
-    today = [_cell(ok, suspect, s, as_of, zero) for s in R]
+    today = [_cell(ok, suspect, s, as_of, zero, spans.get(s)) for s in R]
     n_today = sum(c for c, _ in today)
     retro = any(rt for _, rt in today)
     vals = []
     for d in prev:
-        cells = [_cell(ok, suspect, s, d, zero) for s in R]
+        cells = [_cell(ok, suspect, s, d, zero, spans.get(s)) for s in R]
         if all(c is not None for c in cells):
             vals.append(sum(c for c, _ in cells))
             retro = retro or any(rt for _, rt in cells)
@@ -265,7 +275,10 @@ class CountsClient:
         """Rows for the symbols over [start, end] (inclusive days), in as many requests as the feeder's caps need (100 symbols, 400 days). `as_of` (ISO UTC)
         asks the feeder for the versions known at that time. Returns (rows, notes)."""
         from datetime import date, timedelta
-        symbols = list(dict.fromkeys(symbols))
+        spelled = {}                                    # the feeder stores BRK.B as BRK-B: ask in its form, give rows back under the caller's spelling
+        for x in symbols:
+            spelled.setdefault(x.replace(".", "-"), x)
+        symbols = list(spelled)
         if not symbols:
             return [], []
         s0, e0 = date.fromisoformat(start), date.fromisoformat(end)
@@ -296,6 +309,7 @@ class CountsClient:
                     notes.append(body["note"][:300])
                 for r in got:
                     v = _validate_row(r, set(chunk), lo.isoformat(), hi.isoformat())
+                    v["symbol"] = spelled[v["symbol"]]
                     key = (v["symbol"], v["day"])
                     if key in seen:
                         raise NewsBadResponse(f"NewsFeeder returned two rows for {v['symbol']} on {v['day']}")

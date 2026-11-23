@@ -8,8 +8,11 @@ the stop and the target are price levels; otherwise it says "no
 calculable" (no number is ever invented).
 
 The position size is the person's arithmetic, not the Analyst's: it is
-shown only when the person has set both `capital_for_sizing` and
-`risk_per_trade_pct` (no default) and risk/reward is computable. It is
+shown, for each broker the person configured (`settings capital`), only
+when the person gives the risk percent of THIS idea (`--risk-pct`, or the
+optional fallback setting `risk_per_trade_pct`; no default) and
+risk/reward is computable. The legacy `capital_for_sizing` is used only
+when no broker capital exists. It is
 computed at display time and never stored: a thesis carries no order
 field (thesis.ORDER_KEYS). Nothing here places or records an order.
 """
@@ -24,9 +27,10 @@ from analysts.store import AnalystStore
 WIDTH = 78
 SIZING_SETTINGS = ("capital_for_sizing", "risk_per_trade_pct")
 # never wrapped: each command stays on its own line, copyable as is
-HOW_TO_SIZE = ("  tamaño: sin tus parámetros; fíjalos con:\n"
-               "    analysts settings set capital_for_sizing N\n"
-               "    analysts settings set risk_per_trade_pct P")
+HINT_RISK = ("  tamaño: falta el riesgo de esta idea; dalo con:\n"
+             "    analysts thesis card ID --risk-pct P")
+HINT_CAPITAL = ("  tamaño: falta el capital por bróker; fíjalo con:\n"
+                "    analysts settings capital BROKER N MONEDA")
 STATES = {
     "draft": "borrador",
     "submitted_to_counsel": "en revisión de Counsel",
@@ -138,21 +142,36 @@ def risk_reward(content):
             "reward": reward, "rr": reward / risk}, None
 
 
-def position_size(rr, settings):
-    """(numbers, None) or (None, the line to print instead)."""
-    cap = settings.get("capital_for_sizing")
-    pct = settings.get("risk_per_trade_pct")
-    ok = all(thesis._number(v) and v > 0 for v in (cap, pct))
+def position_size(rr, settings, capital=None, fx=1):
+    """(numbers, None) or (None, the line to print instead).
+
+    `capital` overrides the legacy capital_for_sizing; `fx` converts the
+    plan's price currency into the capital's (1 = same currency)."""
+    cap = capital if capital is not None else settings.get("capital_for_sizing")
+    pct = settings.get("risk_pct")
+    if pct is None:
+        pct = settings.get("risk_per_trade_pct")
+    ok = all(thesis._number(v) and v > 0 for v in (cap, pct, fx))
     if not ok or pct > 100:
-        return None, HOW_TO_SIZE
+        return None, HINT_RISK
     if rr is None:
         return None, ("tamaño: no calculable (hace falta entrada, stop y "
                       "objetivo en niveles de precio)")
     budget = cap * pct / 100
-    shares = math.floor(budget / rr["risk"] + 1e-9)
+    risk = rr["risk"] * fx
+    shares = math.floor(budget / risk + 1e-9)
     return {"shares": shares, "budget": budget, "capital": cap, "pct": pct,
-            "max_loss": shares * rr["risk"],
-            "exposure": shares * rr["entry"]}, None
+            "max_loss": shares * risk,
+            "exposure": shares * rr["entry"] * fx}, None
+
+
+def _capitals(settings):
+    """[(label, amount, currency or None)] for the sizes to show."""
+    caps = settings.get("capitals") or {}
+    if caps:
+        return [(b, v["amount"], v["currency"]) for b, v in sorted(caps.items())]
+    legacy = settings.get("capital_for_sizing")
+    return [("capital_for_sizing", legacy, None)] if legacy else []
 
 
 def _verdict_lines(rec):
@@ -211,7 +230,7 @@ def _plan_lines(c):
     return out
 
 
-def _rr_lines(c, settings):
+def _rr_lines(c, settings, thesis_id="ID"):
     rr, why = risk_reward(c)
     if rr is None:
         out = [f"  Riesgo/beneficio: no calculable ({why})"]
@@ -221,24 +240,47 @@ def _rr_lines(c, settings):
                      f"título; entrada de referencia {_n(rr['entry'])}, "
                      f"stop {_n(rr['stop'])}, objetivo "
                      f"{_n(rr['target'])})")]
-    size, line = position_size(rr, settings)
-    if size is None:
-        out.append(line if line == HOW_TO_SIZE else _wrap(line))
-        return out
-    out.append(f"  tamaño con tus parámetros (no es una orden): "
-               f"{size['shares']} títulos")
-    out.append(_wrap(f"pérdida hasta el stop: {_n(size['max_loss'])} "
-                     f"(tu límite: {_pct(size['pct'])} de "
-                     f"{_n(size['capital'])} = {_n(size['budget'])}); "
-                     f"exposición a la entrada: {_n(size['exposure'])}",
-                     indent="    ", hang="    "))
-    if size["shares"] == 0:
-        out.append(_wrap("el riesgo por título supera tu presupuesto de "
-                         "riesgo: con tus parámetros no cabe ni un título",
+    return out + _size_lines(rr, settings, thesis_id)
+
+
+def _size_lines(rr, settings, thesis_id):
+    caps = _capitals(settings)
+    pct = settings.get("risk_pct")
+    if pct is None:
+        pct = settings.get("risk_per_trade_pct")
+    if not caps:
+        return [HINT_CAPITAL] + ([] if pct else [HINT_RISK])
+    if not (thesis._number(pct) and 0 < pct <= 100):
+        return [HINT_RISK.replace("card ID", f"card {thesis_id}")]
+    if rr is None:
+        return [_wrap("tamaño: no calculable (hace falta entrada, stop y "
+                      "objetivo en niveles de precio)")]
+    fx = settings.get("fx")
+    out = [f"  tamaño con tus parámetros (no es una orden), riesgo de esta "
+           f"idea {_pct(pct)}:"]
+    for label, amount, cur in caps:
+        size, _ = position_size(rr, dict(settings, risk_pct=pct), amount,
+                                fx or 1)
+        unit = f" {cur}" if cur else ""
+        out.append(_wrap(f"{label} (capital {_n(amount)}{unit}): "
+                         f"{size['shares']} títulos; pérdida hasta el stop "
+                         f"{_n(size['max_loss'])} (tu límite {_n(size['budget'])}"
+                         f"); exposición a la entrada {_n(size['exposure'])}",
+                         indent="    ", hang="      "))
+        if size["shares"] == 0:
+            out.append(_wrap("el riesgo por título supera tu presupuesto: "
+                             "no cabe ni un título",
+                             indent="      ", hang="      "))
+        elif size["exposure"] > size["capital"]:
+            out.append(_wrap("ojo: la exposición a la entrada supera tu "
+                             "capital", indent="      ", hang="      "))
+    if fx:
+        out.append(_wrap(f"conversión usada: 1 unidad de precio = {fx:g} "
+                         "unidades de capital", indent="    ", hang="    "))
+    else:
+        out.append(_wrap("supone que los precios del plan están en la misma "
+                         "moneda que tu capital; si no, usa --fx",
                          indent="    ", hang="    "))
-    elif size["exposure"] > size["capital"]:
-        out.append(_wrap("ojo: la exposición a la entrada supera tu "
-                         "capital_for_sizing", indent="    ", hang="    "))
     return out
 
 
@@ -339,7 +381,7 @@ def render(view, *, settings, plan_status=None):
     if c.get("assumptions"):
         lines.append("  Supuestos:")
         lines += [_item(x) for x in c["assumptions"]]
-    lines += [""] + _plan_lines(c) + _rr_lines(c, settings)
+    lines += [""] + _plan_lines(c) + _rr_lines(c, settings, view.get("id", "ID"))
     lines += [""] + _earnings_lines(c)
     lines += ["", "MUESTRA Y TASA BASE"]
     s = c.get("sample")
@@ -368,11 +410,20 @@ def render(view, *, settings, plan_status=None):
     return "\n".join(lines)
 
 
-def card_for(store, thesis_id, version=None):
+def _check_risk(risk_pct, fx):
+    if risk_pct is not None and not (risk_pct == risk_pct and 0 < risk_pct <= 100):
+        raise AnalystsError("--risk-pct must be a number above 0 and at most 100")
+    if fx is not None and not (fx == fx and 0 < fx < float("inf")):
+        raise AnalystsError("--fx must be a number above 0")
+
+
+def card_for(store, thesis_id, version=None, risk_pct=None, fx=None):
     view = store.get(thesis_id, version)
     latest = view["shown_version"] == view["version"]
     status = store.plan_status(thesis_id) if latest else None
+    _check_risk(risk_pct, fx)
     settings = {k: store.get_setting(k) for k in SIZING_SETTINGS}
+    settings.update(capitals=store.capitals(), risk_pct=risk_pct, fx=fx)
     return render(view, settings=settings, plan_status=status)
 
 
@@ -424,9 +475,11 @@ def run(args, instance, clock, out, err):
         raise AnalystsError(str(e)) from None
     try:
         if args.cmd == "idea":
-            text = card_for(store, idea_thesis_id(store, instance, args.ref))
+            text = card_for(store, idea_thesis_id(store, instance, args.ref),
+                            risk_pct=args.risk_pct, fx=args.fx)
         else:
-            text = card_for(store, args.id, args.version)
+            text = card_for(store, args.id, args.version,
+                            risk_pct=args.risk_pct, fx=args.fx)
     finally:
         store.close()
     write_text(out, text)

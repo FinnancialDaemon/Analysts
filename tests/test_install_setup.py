@@ -225,7 +225,7 @@ def test_setup_sets_no_politics_and_changes_no_setting(ready, senv, tmp_path):
     assert cli(ready, senv, home, "--non-interactive", "--instance", "paper").returncode == 0
     shown = subprocess.run([str(ready / ".venv/bin/analysts"), "--home", str(home), "--instance", "paper", "settings", "show"],
                            env={"PATH": "/usr/bin:/bin", **senv}, capture_output=True, text=True).stdout
-    assert all(v is None for v in json.loads(shown).values())          # no default adopted
+    assert all(v in (None, {}) for v in json.loads(shown).values())          # no default adopted
     st = subprocess.run([str(ready / ".venv/bin/analysts"), "--home", str(home), "--instance", "paper", "waker", "status"],
                         env={"PATH": "/usr/bin:/bin", **senv}, capture_output=True, text=True).stdout
     s = json.loads(st)

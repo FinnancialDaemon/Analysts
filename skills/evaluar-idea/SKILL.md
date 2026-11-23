@@ -117,9 +117,14 @@ Límites que no cambian aquí:
 
 9. Muestra el resultado a la persona:
 
-       analysts thesis card ID
+       analysts thesis card ID --risk-pct 1.5
 
-   Copia la tarjeta tal cual y resume en dos o tres frases: el veredicto,
+   `1.5` es un ejemplo: el valor es el porcentaje del capital de cada bróker que la persona arriesga
+   en ESTA idea; pregúntaselo, no lo supongas (sin él la tarjeta no da
+   tamaño). El capital por bróker lo fija la persona con
+   `analysts settings capital BROKER N MONEDA`; si el precio del plan y el
+   capital están en monedas distintas, añade `--fx` (unidades de capital
+   por unidad de precio). Copia la tarjeta tal cual y resume en dos o tres frases: el veredicto,
    el R:R, el aviso de resultados si lo hay y lo que dice Counsel (o que
    aún no hay veredicto, y entonces nada está aprobado). Vuelve a mostrar
    la tarjeta cuando Counsel haya contestado.

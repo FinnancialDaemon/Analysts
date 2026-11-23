@@ -54,11 +54,14 @@ SETTINGS = {
     "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: launches since 00:00 UTC are capped"),
     "wake_cost_cents": (1, "unset: the waker wakes nothing; the person's estimate of one wake in US cents, charged to max_daily_cost_usd per launch"),
     # the thesis card's position size (card.py), shown to the person at display time only, never stored in a thesis: both unset = no size is shown
-    "capital_for_sizing": (0, "unset: the card shows no position size; set: the capital (a number above 0) the size is computed from"),
-    "risk_per_trade_pct": (0, "unset: the card shows no position size; set: the percent of capital_for_sizing risked down to the stop (above 0, at most 100)"),
+    "capital_for_sizing": (0, "legacy single capital (a number above 0), used only when no broker capital is set with `settings capital`; unset: the card shows no size without broker capital"),
+    "risk_per_trade_pct": (0, "optional fallback: the percent of capital risked down to the stop when no --risk-pct is given for the idea (above 0, at most 100); unset: the card shows no size unless the idea gives one"),
 }
 # Settings that take any number (not only whole numbers): name -> (exclusive minimum, inclusive maximum or None)
 NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100)}
+BROKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,39}\Z")
+CURRENCY_RE = re.compile(r"^[A-Z]{3}\Z")
+CAPITAL_PREFIX = "capital:"
 KIND_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,39}\Z")
 CONTROL_RE = thesis.CONTROL_RE
 ENVELOPE_FORMAT = "analysts-outbox/1"
@@ -123,6 +126,9 @@ class AnalystStore(WakerStoreMixin):
                 raise StoreError(f"{name} must be a number above {low}" + (f" and at most {high}" if high is not None else ""))
         elif isinstance(value, bool) or not isinstance(value, int) or value < SETTINGS[name][0]:
             raise StoreError(f"{name} must be a whole number of at least {SETTINGS[name][0]}")
+        return self._write_setting(name, value, actor)
+
+    def _write_setting(self, name, value, actor) -> bool:
         before = self.get_setting(name)
         if before == value:
             return False
@@ -132,6 +138,35 @@ class AnalystStore(WakerStoreMixin):
                         (name, json.dumps(value), now))
         self.db.execute("INSERT INTO settings_history (at, name, before, after, actor) VALUES (?,?,?,?,?)",
                         (now, name, None if before is None else json.dumps(before), json.dumps(value), actor))
+        self.db.execute("COMMIT")
+        return True
+
+    # ---- capital per broker (the person's; broker names and currency are theirs, no default) ---------------------
+    def capitals(self):
+        """{broker: {"amount": number, "currency": "XXX"}} for every configured broker."""
+        rows = self.db.execute("SELECT name, value FROM settings WHERE name LIKE ? ORDER BY name", (CAPITAL_PREFIX + "%",)).fetchall()
+        return {r["name"][len(CAPITAL_PREFIX):]: json.loads(r["value"]) for r in rows}
+
+    def set_capital(self, broker, amount, currency, *, actor) -> bool:
+        if not isinstance(broker, str) or not BROKER_RE.match(broker):
+            raise StoreError("the broker name must be 1-40 characters: letters, digits, space, _ . -")
+        if (isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount != amount
+                or amount in (float("inf"), float("-inf")) or not amount > 0):
+            raise StoreError("the capital must be a number above 0")
+        if not isinstance(currency, str) or not CURRENCY_RE.match(currency):
+            raise StoreError("the currency must be three capital letters (for example MXN)")
+        return self._write_setting(CAPITAL_PREFIX + broker, {"amount": amount, "currency": currency}, actor)
+
+    def clear_capital(self, broker, *, actor) -> bool:
+        name = CAPITAL_PREFIX + broker
+        before = self.get_setting(name)
+        if before is None:
+            return False
+        now = thesis.iso(self.clock.now())
+        self.db.execute("BEGIN IMMEDIATE")
+        self.db.execute("DELETE FROM settings WHERE name=?", (name,))
+        self.db.execute("INSERT INTO settings_history (at, name, before, after, actor) VALUES (?,?,?,?,?)",
+                        (now, name, json.dumps(before), json.dumps(None), actor))
         self.db.execute("COMMIT")
         return True
 

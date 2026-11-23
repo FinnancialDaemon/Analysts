@@ -5,7 +5,7 @@
     operator : operator present|decide|recheck|stale|expire                                            (shows the plan to the person, records the answer;
                                                                                                         the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
-    person   : settings show|set; thesis card, idea card (read-only)                                   (politics; never allow-listed for an agent)
+    person   : settings show|set|capital|capital-clear; thesis card, idea card (read-only)                                   (politics; never allow-listed for an agent)
     idea     : idea submit|show|list|card                                                              (the person's own ideas to the hub; no wake profile may run it)
     radar    : radar run|show|scoreboard|digest|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
@@ -114,7 +114,19 @@ def _dispatch(args, store, stdin, out):
     who = effective_actor(args) or cmd
     if cmd == "settings":
         if sub == "show":
-            _emit(out, store.settings())
+            _emit(out, dict(store.settings(), capital=store.capitals()))
+            return 0
+        if sub == "capital":
+            try:
+                amount = float(args.amount)
+            except ValueError:
+                raise AnalystsError("the capital must be a number") from None
+            if amount.is_integer():
+                amount = int(amount)
+            _emit(out, {"changed": store.set_capital(args.broker, amount, args.currency, actor="person")})
+            return 0
+        if sub == "capital-clear":
+            _emit(out, {"changed": store.clear_capital(args.broker, actor="person")})
             return 0
         try:
             value = float(args.value) if args.name in NUMBER_SETTINGS else int(args.value)
@@ -365,6 +377,11 @@ def build_parser():
     ss = s.add_parser("set")
     ss.add_argument("name", choices=sorted(SETTINGS))
     ss.add_argument("value")
+    sc = s.add_parser("capital", help="capital of one broker: BROKER AMOUNT CURRENCY (names are yours; used by the card's position size)")
+    sc.add_argument("broker")
+    sc.add_argument("amount")
+    sc.add_argument("currency")
+    s.add_parser("capital-clear", help="remove one broker's capital").add_argument("broker")
 
     ia = sub.add_parser("idea", help="the person's ideas: submit to the hub, show the result (not for agents)").add_subparsers(dest="sub", required=True)
     isub = ia.add_parser("submit", help="send an idea (text or --file) to EventHub; prints the idea ID")
@@ -374,7 +391,10 @@ def build_parser():
     isub.add_argument("--token-file", default=None, help="publish-scope token (default: <home>/secrets/eventhub-manual.token)")
     ia.add_parser("show", help="status, linked theses and Counsel verdicts of one idea").add_argument("ref")
     ia.add_parser("list", help="ideas known locally").add_argument("--limit", type=int, default=50)
-    ia.add_parser("card", help="plain-text card (Spanish) of the idea's latest thesis: verdict, plan, risk/reward, earnings, Counsel").add_argument("ref")
+    ic = ia.add_parser("card", help="plain-text card (Spanish) of the idea's latest thesis: verdict, plan, risk/reward, earnings, Counsel")
+    ic.add_argument("ref")
+    ic.add_argument("--risk-pct", type=float, default=None, help="percent of each broker's capital you risk on THIS idea down to the stop (no default)")
+    ic.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 unit of the plan's price currency (if they differ)")
 
     w = sub.add_parser("waker", help="wake politics and the waker process (the person's; not for agents)").add_subparsers(dest="sub", required=True)
     ru = w.add_parser("rules", help="which events wake which agent profile (no rule = nothing wakes; nothing is shipped)").add_subparsers(dest="sub2", required=True)
@@ -436,6 +456,8 @@ def build_parser():
     tc = t.add_parser("card", help="plain-text card (Spanish) for the person: verdict, plan, risk/reward, earnings, Counsel; read-only")
     tc.add_argument("id", type=int)
     tc.add_argument("--version", type=int, default=None)
+    tc.add_argument("--risk-pct", type=float, default=None, help="percent of each broker's capital you risk on THIS idea down to the stop (no default)")
+    tc.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 unit of the plan's price currency (if they differ)")
 
     c = sub.add_parser("counsel", help="Counsel's verdict").add_subparsers(dest="sub", required=True)
     r = c.add_parser("record", help="record a verdict (JSON on stdin or --file) for the frozen version and hash")

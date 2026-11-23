@@ -116,20 +116,21 @@ def test_a_relative_thesis_without_stop_and_target(run, valid):
     assert "no calculable (el plan no tiene stop y objetivo)" in out
 
 
-def test_sizing_needs_both_settings_and_is_never_stored(run, valid):
+def test_sizing_needs_capital_and_idea_risk_and_is_never_stored(run, valid):
     t = draft(run, absolute(valid))
     before = json.loads(run("thesis", "show", "1")[1])["content"]
     out = show_card(run, "thesis", "card", "1")
-    assert card.HOW_TO_SIZE + "\n" in out
-    assert "analysts settings set capital_for_sizing N" in out
+    assert card.HINT_CAPITAL + "\n" in out and card.HINT_RISK + "\n" in out
     assert "tamaño con tus parámetros" not in out
-    assert run("settings", "set", "capital_for_sizing", "100000")[0] == 0
+    assert run("settings", "capital", "Actinver", "25000", "MXN")[0] == 0
     out = show_card(run, "thesis", "card", "1")
-    assert "tamaño con tus parámetros" not in out        # one is not enough
-    assert run("settings", "set", "risk_per_trade_pct", "1")[0] == 0
-    out = show_card(run, "thesis", "card", "1")
-    # floor(100000 * 1 / 100 / |190 - 180|) = 100
-    assert "tamaño con tus parámetros (no es una orden): 100 títulos" in out
+    assert "tamaño con tus parámetros" not in out       # capital alone: no risk
+    assert "analysts thesis card 1 --risk-pct P" in out
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1")
+    # floor(25000 * 1 / 100 / |190 - 180|) = 25
+    assert "riesgo de esta idea 1%" in out
+    assert "Actinver (capital 25000.00 MXN): 25 títulos" in out
+    assert "misma moneda" in out
     after = json.loads(run("thesis", "show", "1")[1])
     assert after["content"] == before and after["version"] == 1
     assert after["content_hash"] == t["content_hash"]
@@ -137,22 +138,68 @@ def test_sizing_needs_both_settings_and_is_never_stored(run, valid):
                 if k in thesis.ORDER_KEYS]
 
 
+def test_one_size_per_broker_and_fx(run, valid):
+    draft(run, absolute(valid))
+    assert run("settings", "capital", "Actinver", "25000", "MXN")[0] == 0
+    assert run("settings", "capital", "IBKR", "11000", "MXN")[0] == 0
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1.5")
+    assert "Actinver (capital 25000.00 MXN): 37 títulos" in out   # 375/10
+    assert "IBKR (capital 11000.00 MXN): 16 títulos" in out       # 165/10
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1.5",
+                    "--fx", "20")
+    assert "Actinver (capital 25000.00 MXN): 1 títulos" in out    # 375/200
+    assert "IBKR (capital 11000.00 MXN): 0 títulos" in out
+    assert "no cabe ni un título" in out and "1 unidad de precio = 20" in out
+
+
+def test_capital_settings_validate_show_and_clear(run):
+    assert run("settings", "capital", "X", "0", "MXN")[0] == 1
+    assert run("settings", "capital", "X", "abc", "MXN")[0] == 1
+    assert run("settings", "capital", "X", "10", "mxn")[0] == 1
+    assert run("settings", "capital", "../x", "10", "MXN")[0] == 1
+    assert run("settings", "capital", "Mi Broker", "10.5", "USD")[0] == 0
+    shown = json.loads(run("settings", "show")[1])
+    assert shown["capital"] == {"Mi Broker": {"amount": 10.5,
+                                              "currency": "USD"}}
+    assert json.loads(run("settings", "capital-clear", "Mi Broker")[1]) == {"changed": True}
+    assert json.loads(run("settings", "show")[1])["capital"] == {}
+
+
+def test_bad_risk_pct_or_fx_is_refused(run, valid):
+    draft(run, absolute(valid))
+    for flag, v in (("--risk-pct", "0"), ("--risk-pct", "101"),
+                    ("--risk-pct", "nan"), ("--fx", "0"), ("--fx", "-2")):
+        assert run("thesis", "card", "1", flag, v)[0] == 1
+
+
+def test_fallback_risk_setting_and_legacy_capital_still_work(run, valid):
+    draft(run, absolute(valid))
+    run("settings", "set", "capital_for_sizing", "100000")
+    run("settings", "set", "risk_per_trade_pct", "1")
+    out = show_card(run, "thesis", "card", "1")
+    # floor(100000 * 1 / 100 / 10) = 100
+    assert "capital_for_sizing (capital 100000.00): 100 títulos" in out
+    # a per-idea risk beats the fallback; broker capital beats the legacy one
+    run("settings", "capital", "B1", "10000", "MXN")
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "2")
+    assert "B1 (capital 10000.00 MXN): 20 títulos" in out
+    assert "capital_for_sizing" not in out
+
+
 def test_sizing_rounds_down_and_warns_when_nothing_fits(run, valid):
     draft(run, absolute(valid))
-    run("settings", "set", "capital_for_sizing", "1000")
-    run("settings", "set", "risk_per_trade_pct", "0.5")
-    out = show_card(run, "thesis", "card", "1")
+    run("settings", "capital", "B", "1000", "MXN")
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "0.5")
     # floor(1000 * 0.5 / 100 / 10) = floor(0.5) = 0
-    assert "(no es una orden): 0 títulos" in out
+    assert "0 títulos" in out
     assert "no cabe ni un título" in out
 
 
 def test_no_sizing_line_when_risk_reward_is_not_calculable(run, valid):
     del valid["plan"]["stop"], valid["plan"]["target"]
     draft(run, valid)
-    run("settings", "set", "capital_for_sizing", "100000")
-    run("settings", "set", "risk_per_trade_pct", "1")
-    out = show_card(run, "thesis", "card", "1")
+    run("settings", "capital", "B", "100000", "MXN")
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1")
     assert "tamaño: no calculable" in out and "títulos" not in out
 
 
@@ -165,6 +212,7 @@ def test_the_sizing_settings_accept_decimals_and_have_no_default(run):
     shown = json.loads(run("settings", "show")[1])
     assert shown["capital_for_sizing"] is None
     assert shown["risk_per_trade_pct"] is None
+    assert shown["capital"] == {}
     assert run("settings", "set", "risk_per_trade_pct", "0.75")[0] == 0
     assert run("settings", "set", "capital_for_sizing", "2500.5")[0] == 0
     assert run("settings", "set", "capital_for_sizing", "0")[0] == 1
@@ -297,16 +345,17 @@ def test_every_line_of_the_card_fits_a_terminal(run, valid):
     assert max(len(line) for line in out.splitlines()) <= card.WIDTH
 
 
-def test_the_sizing_hint_is_two_commands_that_parse():
+def test_the_sizing_hints_are_commands_that_parse():
     from analysts import cli
-    lines = [x.strip() for x in card.HOW_TO_SIZE.splitlines()]
+    lines = [x.strip() for x in (card.HINT_RISK + "\n" + card.HINT_CAPITAL).splitlines()]
     cmds = [x for x in lines if x.startswith("analysts ")]
     assert len(cmds) == 2
-    for c, name in zip(cmds, card.SIZING_SETTINGS):
-        argv = c.split()[1:-1] + ["1"]
-        args = cli.build_parser().parse_args(argv)
-        assert (args.cmd, args.sub, args.name) == ("settings", "set", name)
-    assert all(len(x) <= card.WIDTH for x in card.HOW_TO_SIZE.splitlines())
+    p = cli.build_parser()
+    a = p.parse_args([w if w != "ID" else "1" for w in cmds[0].split()[1:-1]] + ["1.5"])
+    assert (a.cmd, a.sub, a.risk_pct) == ("thesis", "card", 1.5)
+    a = p.parse_args(cmds[1].split()[1:-2] + ["5", "MXN"])
+    assert (a.cmd, a.sub, a.broker) == ("settings", "capital", "BROKER")
+    assert all(len(x) <= card.WIDTH for x in (card.HINT_RISK + "\n" + card.HINT_CAPITAL).splitlines())
 
 
 def test_risk_reward_for_a_short_plan():

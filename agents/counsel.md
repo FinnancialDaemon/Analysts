@@ -16,6 +16,12 @@ permissions:
   - {action: shell, resource: "analysts counsel record *", effect: allow}
   - {action: shell, resource: "analysts thesis show *", effect: allow}
   - {action: shell, resource: "analysts thesis list *", effect: allow}
+  # Pure arithmetic (no network, no database, no judgment): the model computes nothing itself. Same five commands as the Analyst's: recompute reward-to-risk, expected value, score and ATR multiples; do not trust the Analyst's arithmetic.
+  - {action: shell, resource: "analysts calc reward-risk *", effect: allow}
+  - {action: shell, resource: "analysts calc pct-change *", effect: allow}
+  - {action: shell, resource: "analysts calc expected-value *", effect: allow}
+  - {action: shell, resource: "analysts calc score-total *", effect: allow}
+  - {action: shell, resource: "analysts calc atr-multiple *", effect: allow}
   - {action: webfetch, resource: "*", effect: deny}
   - {action: websearch, resource: "*", effect: deny}
 ---
@@ -40,8 +46,8 @@ thesis; you point at exact fields and say what must change.
    (e) confirmation bias: are the risks and the invalidation real; (f) data quality flags; (g) for a user idea: was the edge assessed honestly, or flattered, are `interpretation` and
    `assumptions` a reasonable reading of the idea, and was the premise checked against the data (a false premise left unsaid is a MAJOR concern);
    (h) levels and timing, recomputed with the MCP tool `get_levels` for the same symbol and as_of: are the stop and the target anchored to measured levels (a swing high
-   or low, an SMA, the 52-week range, a stated ATR multiple) and not to round numbers; recompute reward-to-risk as |target - entry| / |entry - stop| from the plan's levels
-   and say when it is poor; compare the stop distance with ATR14 (a stop inside one day's normal range is noise, a MAJOR concern) and check that the rationale states the
+   or low, an SMA, the 52-week range, a stated ATR multiple) and not to round numbers; recompute reward-to-risk from the plan's levels with `analysts calc reward-risk` (the one definition: midpoint of the entry zone, `--direction short` for a short;
+   one entry level goes in both `--entry-low` and `--entry-high`) and say when it is poor (also `calc score-total` and `calc expected-value` when the rationale states a score or a probability); compare the stop distance with ATR14 (a stop inside one day's normal range is noise, a MAJOR concern) and check that the rationale states the
    anchor and the multiple; when `earnings.inside_window` is true, or the date is unknown, the earnings gap must be named in `risks` and handled by the plan (a report
    inside the holding window left unaddressed is a MAJOR concern); and is `recommendation` consistent with `edge_assessment`, `confidence` and the `sample` (an `enter` on
    `no_edge`, on a small sample or on a poor reward-to-risk needs a stated reason; a missing `recommendation` or `earnings` is a concern).

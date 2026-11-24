@@ -20,7 +20,7 @@ import math
 import re
 import textwrap
 
-from analysts import idea, thesis
+from analysts import calc, idea, thesis
 from analysts.errors import AnalystsError, StoreError
 from analysts.store import AnalystStore
 
@@ -29,8 +29,12 @@ SIZING_SETTINGS = ("capital_for_sizing", "risk_per_trade_pct")
 # never wrapped: each command stays on its own line, copyable as is
 HINT_RISK = ("  tamaño: falta el riesgo de esta idea; dalo con:\n"
              "    analysts thesis card ID --risk-pct P")
+NO_MONEY_LINE = ("  tamaño: se calcula después de tu 'go' sobre esta tesis, "
+                 "en un paso aparte")
 HINT_CAPITAL = ("  tamaño: falta el capital por bróker; fíjalo con:\n"
                 "    analysts settings capital BROKER N MONEDA")
+# Counsel's approval means "well formed and honestly assessed", never "trade this"; the Analyst's own recommendation is shown beside it.
+APPROVAL_WORDING = "Revisión de Counsel: tesis bien formada (no es una recomendación de operar)"
 STATES = {
     "draft": "borrador",
     "submitted_to_counsel": "en revisión de Counsel",
@@ -38,13 +42,13 @@ STATES = {
     "revising": "en corrección por el Analista",
     "shelved": "archivada sin acuerdo",
     "withdrawn": "retirada",
-    "approved_by_counsel": "aprobada por Counsel",
+    "approved_by_counsel": APPROVAL_WORDING,
     "presented_to_user": "presentada a ti",
     "user_accepted": "aceptada por ti",
     "user_declined": "rechazada por ti",
     "expired": "vencida",
 }
-VERDICTS = {"approve": "aprueba", "require_changes": "pide cambios",
+VERDICTS = {"approve": "revisó: tesis bien formada (no es una recomendación de operar)", "require_changes": "pide cambios",
             "reject": "rechaza"}
 EDGE = {"supported": "con respaldo", "weak": "débil",
         "no_edge": "sin ventaja"}
@@ -117,7 +121,8 @@ def _level(c):
 
 
 def risk_reward(content):
-    """(numbers, None) or (None, why not). Only from price levels."""
+    """(numbers, None) or (None, why not). Only from price levels, with the ONE definition of `calc.reward_risk_raw`: the entry is a single level
+    or a zone of two level conditions (the midpoint is the reference entry); risk and reward are per share from that midpoint."""
     plan = content.get("plan") or {}
     stop, target = _level(plan.get("stop")), _level(plan.get("target"))
     if "stop" not in plan or "target" not in plan:
@@ -128,18 +133,14 @@ def risk_reward(content):
     levels = [x for x in levels if x is not None]
     if not levels:
         return None, "la entrada no es un nivel de precio"
-    if len(levels) > 1:
+    if len(levels) > 2:
         return None, "hay varias condiciones de entrada con nivel"
-    entry = levels[0]
-    if content.get("direction") == "short":
-        between = target < entry < stop
-    else:
-        between = stop < entry < target
-    if not between:
+    try:
+        r = calc.reward_risk_raw(min(levels), max(levels), stop, target, "short" if content.get("direction") == "short" else "long")
+    except AnalystsError:
         return None, "la entrada no está entre el stop y el objetivo"
-    risk, reward = abs(entry - stop), abs(target - entry)
-    return {"entry": entry, "stop": stop, "target": target, "risk": risk,
-            "reward": reward, "rr": reward / risk}, None
+    return {"entry": r["midpoint"], "entry_low": min(levels), "entry_high": max(levels), "stop": stop, "target": target,
+            "risk": r["risk"], "reward": r["reward"], "rr": r["reward_risk"]}, None
 
 
 def position_size(rr, settings, capital=None, fx=1):
@@ -174,19 +175,19 @@ def _capitals(settings):
     return [("capital_for_sizing", legacy, None)] if legacy else []
 
 
+def recommendation_head(rec):
+    """The Analyst's recommendation as one Spanish word group."""
+    action = rec.get("action") if isinstance(rec, dict) else None
+    return {"enter": "ENTRAR", "wait": "ESPERAR",
+            "avoid": "NO ENTRAR"}.get(action, "sin veredicto")
+
+
 def _verdict_lines(rec):
     if not isinstance(rec, dict):
         return ["VEREDICTO DEL ANALISTA: sin veredicto (la tesis no trae "
                 "recommendation)"]
     action = rec.get("action")
-    if action == "enter":
-        head = "ENTRAR"
-    elif action == "wait":
-        head = "ESPERAR"
-    elif action == "avoid":
-        head = "NO ENTRAR"
-    else:
-        head = "sin veredicto"
+    head = recommendation_head(rec)
     lines = [f"VEREDICTO DEL ANALISTA: {head}"]
     if action == "wait" and rec.get("wait_for"):
         lines.append(_wrap(f"Esperar a: {rec['wait_for']}"))
@@ -230,7 +231,7 @@ def _plan_lines(c):
     return out
 
 
-def _rr_lines(c, settings, thesis_id="ID"):
+def _rr_lines(c, settings, thesis_id="ID", no_money=False):
     rr, why = risk_reward(c)
     if rr is None:
         out = [f"  Riesgo/beneficio: no calculable ({why})"]
@@ -240,6 +241,8 @@ def _rr_lines(c, settings, thesis_id="ID"):
                      f"título; entrada de referencia {_n(rr['entry'])}, "
                      f"stop {_n(rr['stop'])}, objetivo "
                      f"{_n(rr['target'])})")]
+    if no_money:
+        return out + [NO_MONEY_LINE]
     return out + _size_lines(rr, settings, thesis_id)
 
 
@@ -308,11 +311,11 @@ def _earnings_lines(c):
     return out
 
 
-def _counsel_lines(verdicts, shown):
+def _counsel_lines(verdicts, shown, rec=None):
     out = ["COUNSEL (tiene el veto)"]
     if not verdicts:
-        return out + ["  Sin veredicto de Counsel todavía: nada está "
-                      "aprobado."]
+        return out + ["  Sin veredicto de Counsel todavía: "
+                      "no hay revisión de Counsel."]
     last = verdicts[-1]
     name = VERDICTS.get(last.get("verdict"), last.get("verdict"))
     note = "" if last.get("version") == shown else (
@@ -320,6 +323,9 @@ def _counsel_lines(verdicts, shown):
     out.append(_wrap(f"Última ronda: versión {last.get('version')}, "
                      f"Counsel {name}{note}; modelo {last.get('model')}, "
                      f"proveedor {last.get('vendor')}, {last.get('at')}"))
+    if last.get("verdict") == "approve":
+        out.append(_wrap("Recomendación del Analista, aparte: "
+                         f"{recommendation_head(rec)}"))
     concerns = last.get("concerns") or []
     if concerns:
         out.append("  Objeciones:")
@@ -352,7 +358,7 @@ def _status_lines(status):
                   f" (desde {since})")]
 
 
-def render(view, *, settings, plan_status=None):
+def render(view, *, settings, plan_status=None, no_money=False):
     """The card text for one thesis version (store.get output)."""
     c = view["content"]
     shown = view.get("shown_version", view.get("version"))
@@ -381,7 +387,8 @@ def render(view, *, settings, plan_status=None):
     if c.get("assumptions"):
         lines.append("  Supuestos:")
         lines += [_item(x) for x in c["assumptions"]]
-    lines += [""] + _plan_lines(c) + _rr_lines(c, settings, view.get("id", "ID"))
+    lines += [""] + _plan_lines(c) + _rr_lines(c, settings, view.get("id", "ID"),
+                                         no_money)
     lines += [""] + _earnings_lines(c)
     lines += ["", "MUESTRA Y TASA BASE"]
     s = c.get("sample")
@@ -400,7 +407,8 @@ def render(view, *, settings, plan_status=None):
     if c.get("rationale"):
         lines += ["", "RAZONAMIENTO DEL ANALISTA (texto del modelo, no un "
                   "hecho)", _wrap(c["rationale"], hang="  ")]
-    lines += [""] + _counsel_lines(view.get("verdicts") or [], shown)
+    lines += [""] + _counsel_lines(view.get("verdicts") or [], shown,
+                                    c.get("recommendation"))
     lines += ["", "ESTADO"]
     lines.append(f"  Ciclo de vida: {STATES.get(state, state)}")
     lines += _status_lines(plan_status)
@@ -417,14 +425,16 @@ def _check_risk(risk_pct, fx):
         raise AnalystsError("--fx must be a number above 0")
 
 
-def card_for(store, thesis_id, version=None, risk_pct=None, fx=None):
+def card_for(store, thesis_id, version=None, risk_pct=None, fx=None,
+             no_money=False):
     view = store.get(thesis_id, version)
     latest = view["shown_version"] == view["version"]
     status = store.plan_status(thesis_id) if latest else None
     _check_risk(risk_pct, fx)
     settings = {k: store.get_setting(k) for k in SIZING_SETTINGS}
     settings.update(capitals=store.capitals(), risk_pct=risk_pct, fx=fx)
-    return render(view, settings=settings, plan_status=status)
+    return render(view, settings=settings, plan_status=status,
+                  no_money=no_money)
 
 
 def _hub_event_id(instance, ref):
@@ -476,10 +486,12 @@ def run(args, instance, clock, out, err):
     try:
         if args.cmd == "idea":
             text = card_for(store, idea_thesis_id(store, instance, args.ref),
-                            risk_pct=args.risk_pct, fx=args.fx)
+                            risk_pct=args.risk_pct, fx=args.fx,
+                            no_money=getattr(args, "no_money", False))
         else:
             text = card_for(store, args.id, args.version,
-                            risk_pct=args.risk_pct, fx=args.fx)
+                            risk_pct=args.risk_pct, fx=args.fx,
+                            no_money=getattr(args, "no_money", False))
     finally:
         store.close()
     write_text(out, text)

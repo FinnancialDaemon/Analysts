@@ -26,7 +26,7 @@ TEMPLATES = ("event_digest", "user_idea", "analysis_request")      # `daily_scan
 MATCH_FIELDS = ("kind", "source", "subject", "topic")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,39}\Z")
 SUBJECT_RE = re.compile(r"^[A-Z0-9][A-Z0-9.^=-]{0,14}\Z")
-CONFIG_KEYS = ("launcher.analyst", "launcher.counsel", "lens_file", "paused", "vendor.analyst", "vendor.counsel", "model.counsel")
+CONFIG_KEYS = ("launcher.analyst", "launcher.counsel", "lens_file", "paused", "vendor.analyst", "vendor.counsel", "model.counsel", "model.analyst", "prompt_version.analyst")
 WAKER_COLUMNS = (("thesis_id", "INTEGER"), ("version", "INTEGER"))      # added to `wake_audit` of databases made before the Counsel runner
 # decisions in wake_audit: launch (an attempt started; counts against the limits and the cost), woke (launcher exit 0), failed (launcher failed,
 # retried later), counsel_requested / counsel_refused (the waker sent a user idea's draft to Counsel, or was refused), skipped (deliberately not woken, with the reason), abandoned (retries used up), ignored (events no rule matches), info
@@ -60,6 +60,31 @@ class WakerStoreMixin:
                         (now, f"waker.{name}", None if before is None else json.dumps(before), json.dumps(value), actor))
         self.db.execute("COMMIT")
         return True
+
+    def _put_config(self, name, value, actor, now):
+        before = self.get_config(name)
+        if before == value:
+            return False
+        self.db.execute("INSERT INTO waker_config (name, value, updated_at) VALUES (?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                        (name, json.dumps(value), now))
+        self.db.execute("INSERT INTO settings_history (at, name, before, after, actor) VALUES (?,?,?,?,?)",
+                        (now, f"waker.{name}", None if before is None else json.dumps(before), json.dumps(value), actor))
+        return True
+
+    def set_configs(self, items, *, actor="person"):
+        """Several settings in ONE transaction: all are written or none (a failure rolls back). `items` is a list of (name, value)."""
+        for name, _ in items:
+            if name not in CONFIG_KEYS:
+                raise StoreError(f"unknown waker setting {name!r}")
+        now = thesis.iso(self.clock.now())
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            changed = [self._put_config(name, value, actor, now) for name, value in items]
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+        return any(changed)
 
     # ---- rules -----------------------------------------------------------------------------------------------------
     def add_rule(self, rule, *, actor="person"):
@@ -189,3 +214,50 @@ class WakerStoreMixin:
         if not rounds[0]["final"]:
             raise StoreError(f"the Counsel round of thesis {thesis_id} is still waiting for its wake")
         self.audit("info", "counsel_requeue", profile="counsel", template="counsel_review", thesis_id=thesis_id, version=rounds[0]["version"])
+
+    # ---- revising a disputed thesis: the person's request, picked up by the running waker -------------------------------
+    def _revision_marks(self, thesis_id, version):
+        """(pending, failures since the last request) for one disputed version, from the append-only audit: a request is pending until a final decision follows it."""
+        q = "SELECT id, decision, reason FROM wake_audit WHERE thesis_id=? AND version=? AND template='revise_disputed' ORDER BY id"
+        rows = self.db.execute(q, (thesis_id, version)).fetchall()
+        since = max([r["id"] for r in rows if r["reason"] == "revise_request"], default=0)
+        decided = [r for r in rows if r["id"] >= since and (r["reason"] == "revise_request" or r["decision"] in FINAL)]
+        pending = bool(decided) and decided[-1]["reason"] == "revise_request"
+        return pending, sum(1 for r in rows if r["id"] > since and r["decision"] == "failed")
+
+    def revision_facts(self, thesis_id):
+        """What a revision wake needs, checked: (thesis_id, version, content_hash, verdict word, rounds used, max_counsel_rounds). Raises StoreError unless
+        the thesis is `disputed`, the latest version has a stored Counsel verdict, max_counsel_rounds is set and rounds used are below it."""
+        state = self._state(thesis_id)
+        if state != "disputed":
+            raise StoreError(f"thesis {thesis_id} is {state}: only a disputed thesis can be revised after Counsel")
+        limit = self.get_setting("max_counsel_rounds")
+        if limit is None:
+            raise StoreError("max_counsel_rounds is not set (the person sets it): the thesis can only be shelved or withdrawn")
+        used = self._rounds(thesis_id)
+        if used >= limit:
+            raise StoreError(f"max_counsel_rounds is reached ({limit}): the thesis can only be shelved or withdrawn")
+        v = self._latest(thesis_id)
+        row = self.db.execute("SELECT verdict FROM verdicts WHERE thesis_id=? AND version=? AND content_hash=? ORDER BY id DESC LIMIT 1",
+                              (thesis_id, v["version"], v["content_hash"])).fetchone()
+        if row is None or row["verdict"] not in ("require_changes", "reject"):
+            raise StoreError(f"thesis {thesis_id}: the latest version has no stored Counsel verdict that disputes it")
+        return thesis_id, v["version"], v["content_hash"], row["verdict"], used, limit
+
+    def request_revision(self, thesis_id, *, actor="person"):
+        """The person's command: queue an Analyst wake (template `revise_disputed`) for a disputed thesis. It only writes an audit row; the running waker
+        picks it up and applies the same limits, cost cap, pause and debounce as for any wake."""
+        tid, version, h, verdict, used, limit = self.revision_facts(thesis_id)
+        if self._revision_marks(tid, version)[0]:
+            raise StoreError(f"the revision of thesis {thesis_id} version {version} is still waiting for its wake")
+        self.audit("info", "revise_request", profile="analyst", template="revise_disputed", thesis_id=tid, version=version)
+        return {"thesis_id": tid, "version": version, "verdict": verdict, "rounds_used": used, "max_counsel_rounds": limit}
+
+    def pending_revisions(self):
+        """Requests waiting for a wake, as revision_facts tuples with the failure count; one whose thesis moved meanwhile is returned with None facts."""
+        out = []
+        for r in self.db.execute("SELECT DISTINCT thesis_id, version FROM wake_audit WHERE template='revise_disputed' AND reason='revise_request' ORDER BY thesis_id, version"):
+            pending, failures = self._revision_marks(r["thesis_id"], r["version"])
+            if pending:
+                out.append((r["thesis_id"], r["version"], failures))
+        return out

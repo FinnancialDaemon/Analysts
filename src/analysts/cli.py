@@ -2,15 +2,16 @@
 
     analyst  : thesis draft|revise|request-counsel|withdraw|shelve|show|list, report save|list|show   (the only write path of the Analyst)
     counsel  : counsel record                                                                          (Counsel's verdict: approve, require_changes, reject)
-    operator : operator present|decide|recheck|stale|expire                                            (shows the plan to the person, records the answer;
-                                                                                                        the person places any order by hand)
+    operator : operator brief|plan|present|decide|recheck|stale|expire   (the Operator's Claude Code session, profile `operator`: money-blind briefing, the money plan after the person's go, records his answer;
+                                                                                         the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
-    person   : settings show|set|capital|capital-clear; thesis card, idea card (read-only)                                   (politics; never allow-listed for an agent)
-    idea     : idea submit|show|list|card                                                              (the person's own ideas to the hub; no wake profile may run it)
+    person   : settings show|set|capital|capital-clear, waker, radar, filing (never allow-listed for an agent); thesis card, idea card (read-only; money only for the person)
+    idea     : idea submit|show|list|card   (the person's ideas to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
     radar    : radar run|show|scoreboard|digest|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     levels   : levels SYMBOL --as-of D [--benchmark B]                                                (price anchors over DataFeeder bars; analyst profile, read-only)
+    calc     : calc reward-risk|pct-change|expected-value|score-total|atr-multiple                    (pure arithmetic, no network, no database, no judgment; analyst, counsel and operator profiles)
     agents   : mcp                                                                                     (read-only tools, optional extra)
 
 JSON goes in on stdin (or --file) and comes out on stdout; problems go to stderr with exit code 1. Nothing here touches a network,
@@ -22,7 +23,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import idea, levels, radar, study, thesis
+from analysts import calc, idea, levels, radar, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -37,8 +38,11 @@ from analysts.waker_store import PROFILES, TEMPLATES
 # allow-list must also hold (docs/analyst.md section 6).
 PROFILE_GROUPS = {
     "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "study": {"event-return"},
-                "levels": None, "mcp": None},
-    "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "mcp": None},
+                "levels": None, "calc": set(calc.SUBCOMMANDS), "mcp": None},
+    "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
+    # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
+    "operator": {"operator": {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"},
+                 "thesis": {"card", "list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
 
@@ -49,13 +53,25 @@ def profile_allows(profile, cmd, sub):
 
 def effective_actor(args):
     """The audit name: `--actor` for the person; a wake profile cannot choose its own name."""
-    return None if os.environ.get("ANALYSTS_WAKE_PROFILE") else getattr(args, "actor", None)
+    return None if os.environ.get("ANALYSTS_WAKE_PROFILE") is not None else getattr(args, "actor", None)
 
 
 def _profile_gate(args):
-    profile = os.environ.get("ANALYSTS_WAKE_PROFILE")
-    if profile and not profile_allows(profile, args.cmd, getattr(args, "sub", None)):
+    profile = os.environ.get("ANALYSTS_WAKE_PROFILE")        # set but empty fails closed (no profile has that name); only an ABSENT variable is "the person"
+    if profile is not None and not profile_allows(profile, args.cmd, getattr(args, "sub", None)):
         raise AnalystsError(f"the {profile!r} wake profile may not run `analysts {args.cmd} {getattr(args, 'sub', None) or ''}`".rstrip() + " (its group is fixed)")
+
+
+def _operator_limits(args):
+    """Under the operator profile `operator plan` is the only money path: cards are forced money-blind and `idea submit` cannot read a file or pick a token."""
+    if args.cmd in ("thesis", "idea") and getattr(args, "sub", None) == "card":
+        if args.risk_pct is not None or args.fx is not None:
+            raise AnalystsError("the operator profile cannot ask a card for money (--risk-pct/--fx): use `analysts operator plan ID --broker B --risk-pct P --fx F` after the person's go")
+        args.no_money = True
+    if args.cmd == "idea" and getattr(args, "sub", None) == "submit":
+        for flag, value in (("--file", args.file), ("--token-file", args.token_file)):
+            if value is not None:
+                raise AnalystsError(f"the operator profile may not use idea submit {flag} (the person runs that himself)")
 
 
 def _emit(out, data):
@@ -86,9 +102,16 @@ def run(args, instance, clock, stdin, out, err):
             return _study(args, instance, out, err)
         if args.cmd == "levels":
             return _levels(args, instance, clock, out, err)
+        if args.cmd == "calc":
+            return _calc(args, stdin, out, err)
+        if os.environ.get("ANALYSTS_WAKE_PROFILE") == "operator":
+            _operator_limits(args)
         if args.cmd in ("thesis", "idea") and getattr(args, "sub", None) == "card":
             from analysts import card          # the person's plain-text card (Spanish), read-only
             return card.run(args, instance, clock, out, err)
+        if args.cmd == "operator" and args.sub in ("brief", "plan"):
+            from analysts import desk          # read-only: the money-blind briefing and the stage-3 money plan
+            return desk.run(args, instance, clock, out)
         if args.cmd == "idea":
             return idea.run(args, instance, clock, out, err)
         if args.cmd == "radar":
@@ -148,7 +171,8 @@ def _dispatch(args, store, stdin, out):
         elif sub == "shelve":
             _emit(out, store.shelve(args.id, note=args.note, actor=who))
         elif sub == "show":
-            _emit(out, _shown(store.get(args.id, args.version)))
+            # the Analyst and Counsel never see the Operator's free-text notes (they may carry the person's money); the person and the Operator do
+            _emit(out, _shown(store.get(args.id, args.version, redact_operator=os.environ.get("ANALYSTS_WAKE_PROFILE") in ("analyst", "counsel"))))
         else:
             _emit(out, {"theses": store.list(args.state)})
         return 0
@@ -226,6 +250,17 @@ def _study(args, instance, out, err):
         return 1
 
 
+def _calc(args, stdin, out, err):
+    """Pure arithmetic (no instance, no database); an error is JSON on stdout (and a line on stderr) with exit 1."""
+    try:
+        _emit(out, calc.compute(args, stdin))
+        return 0
+    except AnalystsError as e:
+        _emit(out, {"error": str(e)})
+        err.write(f"error: {e}\n")
+        return 1
+
+
 def _levels(args, instance, clock, out, err):
     """Read-only price anchors over DataFeeder bars <= as_of (numbers only); an error is JSON on stdout (and a line on stderr) with exit 1."""
     try:
@@ -266,21 +301,33 @@ def _waker(args, instance, store, clock, out, err):
             _emit(out, {"launcher": store.get_config(key)})
     elif sub == "identity":
         if sub2 == "set":
-            vendor, model = args.vendor.strip(), (args.model or "").strip()
+            # validate EVERY argument first, then write all keys in one transaction: a refused call changes nothing
+            vendor, model, pv = args.vendor.strip(), (args.model or "").strip(), (args.prompt_version or "").strip()
             if not vendor or len(vendor) > VENDOR_CAP or thesis.CONTROL_RE.search(vendor):
                 raise AnalystsError(f"--vendor is required: plain text of at most {VENDOR_CAP} characters")
+            if not model or len(model) > 80 or thesis.CONTROL_RE.search(model):
+                raise AnalystsError(f"--model is required for {args.profile} (at most 80 characters): " + ("it is recorded in every verdict" if args.profile == "counsel" else "it is stamped on every frozen version"))
             if args.profile == "counsel":
-                if not model or len(model) > 80 or thesis.CONTROL_RE.search(model):
-                    raise AnalystsError("--model is required for counsel (at most 80 characters): it is recorded in every verdict")
-                store.set_config("model.counsel", model, actor=who)
-            elif model:
-                raise AnalystsError("--model is only recorded for counsel")
-            store.set_config(f"vendor.{args.profile}", vendor, actor=who)
+                if pv:
+                    raise AnalystsError("--prompt-version is only recorded for the analyst")
+                items = [("model.counsel", model), ("vendor.counsel", vendor)]
+            else:
+                if len(pv) > 80 or thesis.CONTROL_RE.search(pv):
+                    raise AnalystsError("--prompt-version must be plain text of at most 80 characters")
+                # a declaration REPLACES the previous one: an omitted prompt version becomes unset, never the old value
+                items = [("model.analyst", model), ("prompt_version.analyst", pv or None), ("vendor.analyst", vendor)]
+            store.set_configs(items, actor=who)
         _emit(out, _identity(store))
     elif sub == "counsel":
         if sub2 == "requeue":
             store.requeue_round(args.id, actor=who)
             _emit(out, {"requeued": args.id})
+        elif sub2 == "revise":
+            facts = store.request_revision(args.id, actor=who)
+            running = wakerd.read_pid(instance) is not None
+            if not running:
+                err.write("warning: no waker is running, so the queued revision waits for `analysts waker start`\n")
+            _emit(out, {"revision_requested": args.id, **facts, "waker_running": running})
         else:
             _emit(out, {"rounds": store.open_rounds()})
     elif sub == "lens":
@@ -315,7 +362,7 @@ def _waker(args, instance, store, clock, out, err):
         _emit(out, {"running": pid is not None, "pid": pid, "paused": bool(store.get_config("paused")),
                     "launcher_set": store.get_config("launcher.analyst") is not None,
                     "launchers": {p: store.get_config(f"launcher.{p}") is not None for p in ("analyst", "counsel")}, "identity": _identity(store),
-                    "counsel_rounds": store.open_rounds(), "lens_set": store.get_config("lens_file") is not None,
+                    "counsel_rounds": store.open_rounds(), "pending_revisions": [{"thesis_id": t, "version": v} for t, v, _ in store.pending_revisions()], "lens_set": store.get_config("lens_file") is not None,
                     "rules": len(store.rules()), "settings": {k: store.get_setting(k) for k in waker_limits()},
                     "pending_scans": store.pending_scans(), "last_audit": store.audit_rows(5)})
     else:
@@ -325,7 +372,7 @@ def _waker(args, instance, store, clock, out, err):
 
 def _identity(store):
     a, c = store.get_config("vendor.analyst"), store.get_config("vendor.counsel")
-    return {"analyst": {"vendor": a} if a else None, "counsel": {"vendor": c, "model": store.get_config("model.counsel")} if c else None}
+    return {"analyst": {"vendor": a, "model": store.get_config("model.analyst"), "prompt_version": store.get_config("prompt_version.analyst")} if a else None, "counsel": {"vendor": c, "model": store.get_config("model.counsel")} if c else None}
 
 
 def waker_limits():
@@ -383,7 +430,7 @@ def build_parser():
     sc.add_argument("currency")
     s.add_parser("capital-clear", help="remove one broker's capital").add_argument("broker")
 
-    ia = sub.add_parser("idea", help="the person's ideas: submit to the hub, show the result (not for agents)").add_subparsers(dest="sub", required=True)
+    ia = sub.add_parser("idea", help="the person's ideas: submit to the hub, show the result (no wake profile; the Operator's Claude Code session may, without --file/--token-file)").add_subparsers(dest="sub", required=True)
     isub = ia.add_parser("submit", help="send an idea (text or --file) to EventHub; prints the idea ID")
     isub.add_argument("text", nargs="?", default=None)
     isub.add_argument("--file", default=None, help="read the idea from a file (saved as a note, up to 20000 characters)")
@@ -395,6 +442,7 @@ def build_parser():
     ic.add_argument("ref")
     ic.add_argument("--risk-pct", type=float, default=None, help="percent of each broker's capital you risk on THIS idea down to the stop (no default)")
     ic.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 unit of the plan's price currency (if they differ)")
+    ic.add_argument("--no-money", action="store_true", dest="no_money", help="never show a position size")
 
     w = sub.add_parser("waker", help="wake politics and the waker process (the person's; not for agents)").add_subparsers(dest="sub", required=True)
     ru = w.add_parser("rules", help="which events wake which agent profile (no rule = nothing wakes; nothing is shipped)").add_subparsers(dest="sub2", required=True)
@@ -417,11 +465,13 @@ def build_parser():
     ids = ide.add_parser("set", help="example: identity set --profile counsel --vendor VENDOR --model MODEL")
     ids.add_argument("--profile", required=True, choices=("analyst", "counsel"))
     ids.add_argument("--vendor", required=True)
-    ids.add_argument("--model", default=None)
+    ids.add_argument("--model", default=None, help="required: Counsel's is recorded in each verdict, the analyst's is stamped on every frozen version")
+    ids.add_argument("--prompt-version", default=None, help="analyst only, optional: your own label for the prompt/agent version (stamped on every frozen version; omitted = unset)")
     ide.add_parser("show")
     co = w.add_parser("counsel", help="Counsel rounds: frozen versions waiting for a verdict").add_subparsers(dest="sub2", required=True)
     co.add_parser("rounds")
     co.add_parser("requeue", help="wake Counsel again for a round whose wake was skipped, abandoned or ended without a verdict").add_argument("id", type=int)
+    co.add_parser("revise", help="wake the Analyst to revise a thesis Counsel disputed (same limits and audit; refused unless disputed and rounds remain)").add_argument("id", type=int)
     le = w.add_parser("lens", help="the person's investment Lens text file, passed in every wake prompt").add_subparsers(dest="sub2", required=True)
     le.add_parser("set").add_argument("file")
     le.add_parser("show")
@@ -458,6 +508,7 @@ def build_parser():
     tc.add_argument("--version", type=int, default=None)
     tc.add_argument("--risk-pct", type=float, default=None, help="percent of each broker's capital you risk on THIS idea down to the stop (no default)")
     tc.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 unit of the plan's price currency (if they differ)")
+    tc.add_argument("--no-money", action="store_true", dest="no_money", help="never show a position size (the duo stage is money-blind; the money plan is `operator plan`)")
 
     c = sub.add_parser("counsel", help="Counsel's verdict").add_subparsers(dest="sub", required=True)
     r = c.add_parser("record", help="record a verdict (JSON on stdin or --file) for the frozen version and hash")
@@ -466,8 +517,8 @@ def build_parser():
     r.add_argument("--hash", required=True)
     r.add_argument("--file", default=None)
 
-    o = sub.add_parser("operator", help="present approved plans to the person and record the answer").add_subparsers(dest="sub", required=True)
-    pr = o.add_parser("present", help="show an approved plan (with every Counsel verdict and the stale flag)")
+    o = sub.add_parser("operator", help="brief the person (no money), plan his sizing after his go, present Counsel-reviewed theses and record his answer").add_subparsers(dest="sub", required=True)
+    pr = o.add_parser("present", help="show a thesis Counsel reviewed as well formed (every Counsel verdict, the plan-age flag); not a recommendation to trade")
     pr.add_argument("id", type=int)
     pr.add_argument("--note", default="")
     de = o.add_parser("decide", help="record what the person said; the person places any order by hand")
@@ -478,6 +529,15 @@ def build_parser():
     rc.add_argument("id", type=int)
     rc.add_argument("--outcome", required=True, choices=thesis.RECHECK_OUTCOMES)
     rc.add_argument("--note", default="")
+    ob = o.add_parser("brief", help="money-blind briefing of every live approved/presented/accepted thesis (read-only, no tokens)")
+    ob.add_argument("--json", action="store_true", dest="as_json")
+    ob.add_argument("--fill-date", action="append", default=[], metavar="ID=YYYY-MM-DD", help="the date of a real entry fill of thesis ID, as read from `registrar order list` (repeatable); the exit-by date counts from it")
+    op = o.add_parser("plan", help="stage 3, after the person's go: the money plan for one thesis from his broker capital and the risk percent of THIS idea (never stored)")
+    op.add_argument("id", type=int)
+    op.add_argument("--broker", default=None)
+    op.add_argument("--risk-pct", type=float, default=None, help="percent of that broker's capital risked down to the stop (required, no default)")
+    op.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 USD (plan prices are taken as USD); REQUIRED when the broker's capital is not in USD; ask the person, never estimate")
+    op.add_argument("--json", action="store_true", dest="as_json")
     o.add_parser("stale", help="plans past proposal_ttl_hours that need a recheck")
     ex = o.add_parser("expire", help="expire one stale plan")
     ex.add_argument("id", type=int)
@@ -516,6 +576,24 @@ def build_parser():
     lv.add_argument("symbol")
     lv.add_argument("--as-of", required=True, dest="as_of", help="YYYY-MM-DD; bars after it are never used; a future date is refused")
     lv.add_argument("--benchmark", default=None, help="optional symbol for 20/60-session excess return (example, not a recommendation: SPY)")
+
+    ca = sub.add_parser("calc", help="pure arithmetic for the agents (no network, no database, no judgment; numbers in, JSON out)").add_subparsers(dest="sub", required=True)
+    c = ca.add_parser("reward-risk", help="from the middle of the entry zone (one level in both --entry-low and --entry-high): reward_pct, risk_pct, reward_risk")
+    for flag in ("entry-low", "entry-high", "stop", "target"):
+        c.add_argument(f"--{flag}", required=True, type=float, dest=flag.replace("-", "_"))
+    c.add_argument("--direction", choices=calc.DIRECTIONS, default="long", help="long (default): stop below, target above; short: stop above, target below")
+    c = ca.add_parser("pct-change", help="(to - from) / |from| * 100")
+    c.add_argument("--from", required=True, type=float, dest="a")
+    c.add_argument("--to", required=True, type=float, dest="b")
+    c = ca.add_parser("expected-value", help="p * reward_pct - (1 - p) * risk_pct, p from 0 to 1")
+    c.add_argument("--p", required=True, type=float)
+    c.add_argument("--reward-pct", required=True, type=float, dest="reward_pct")
+    c.add_argument("--risk-pct", required=True, type=float, dest="risk_pct")
+    c = ca.add_parser("score-total", help='components 0/1/2 or N/A rescaled to 0-100: JSON object on stdin or --components \'{"catalyst": 2, "evidence": 1, "valuation": "N/A"}\'')
+    c.add_argument("--components", default=None)
+    c = ca.add_parser("atr-multiple", help="move_pct / atr_pct")
+    c.add_argument("--move-pct", required=True, type=float, dest="move_pct")
+    c.add_argument("--atr-pct", required=True, type=float, dest="atr_pct")
 
     rd = sub.add_parser("radar", help="the sector radar: versioned profile, daily log, scoreboard, digest (pure code, the person's group)").add_subparsers(dest="sub", required=True)
     for nm, hp in (("run", "compute the radar for an as_of date from DataFeeder bars and append it to the log"), ("show", "the logged table (no feeder call)"),

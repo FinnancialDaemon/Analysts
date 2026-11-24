@@ -255,7 +255,9 @@ def test_counsel_concerns_of_the_latest_round_are_shown(run, valid):
     assert run("counsel", "record", "1", "--version", "2", "--hash", h2,
                stdin=verdict_json("approve", ["entrada tardía"]))[0] == 0
     out = show_card(run, "thesis", "card", "1")
-    assert "versión 2, Counsel aprueba" in out and "entrada tardía" in out
+    assert ("versión 2, Counsel revisó: tesis bien formada (no es una "
+            "recomendación de operar)") in " ".join(out.split())
+    assert "entrada tardía" in out
     assert "Rondas anteriores: v1 pide cambios" in out
     assert "nivel redondo" not in out
     old = show_card(run, "thesis", "card", "1", "--version", "1")
@@ -370,3 +372,61 @@ def test_risk_reward_for_a_short_plan():
     assert size["shares"] == 20 and size["max_loss"] == pytest.approx(100)
     # the same levels read as a long are not between stop and target
     assert card.risk_reward(dict(c, direction="long"))[0] is None
+
+
+def test_risk_reward_uses_the_midpoint_of_a_two_level_entry_zone():
+    c = {"direction": "long", "plan": {
+        "entry": [{"type": "close_above", "level": 100}, {"type": "price_below", "level": 102}],
+        "stop": {"type": "price_below", "level": 95},
+        "target": {"type": "price_above", "level": 115}}}
+    rr, why = card.risk_reward(c)
+    assert why is None and rr["entry"] == 101 and rr["risk"] == 6 and rr["reward"] == 14 and rr["rr"] == pytest.approx(14 / 6)
+    # a stop inside the zone is not a plan
+    assert card.risk_reward(dict(c, plan=dict(c["plan"], stop={"type": "price_below", "level": 101})))[0] is None
+    # three level conditions stay ambiguous
+    three = dict(c, plan=dict(c["plan"], entry=c["plan"]["entry"] + [{"type": "close_above", "level": 99}]))
+    assert card.risk_reward(three)[0] is None
+
+
+def test_risk_reward_short_zone():
+    c = {"direction": "short", "plan": {
+        "entry": [{"type": "close_below", "level": 102}, {"type": "price_above", "level": 100}],
+        "stop": {"type": "price_above", "level": 107},
+        "target": {"type": "price_below", "level": 90}}}
+    rr, why = card.risk_reward(c)
+    assert why is None and rr["entry"] == 101 and rr["risk"] == 6 and rr["reward"] == 11
+
+
+def test_card_and_calc_agree_on_the_definition():
+    from analysts import calc
+    c = {"direction": "long", "plan": {"entry": [{"type": "close_above", "level": 100}, {"type": "price_below", "level": 102}],
+                                       "stop": {"type": "price_below", "level": 95}, "target": {"type": "price_above", "level": 115}}}
+    assert card.risk_reward(c)[0]["rr"] == pytest.approx(calc.reward_risk(100, 102, 95, 115)["reward_risk"], abs=1e-6)
+
+
+# ---- wording: Counsel's approval is not a recommendation to trade ------------------------------------------------------
+def approve_it(run, valid, rec):
+    t = draft(run, absolute(valid, recommendation=rec))
+    h = json.loads(run("thesis", "request-counsel", str(t["id"]))[1])["content_hash"]
+    assert run("counsel", "record", str(t["id"]), "--version", "1", "--hash", h, stdin=verdict_json("approve"))[0] == 0
+    return t["id"]
+
+
+def test_approval_wording_never_reads_as_a_recommendation(run, valid):
+    tid = approve_it(run, valid, {"action": "avoid", "reason": "tasa base pobre"})
+    out = show_card(run, "thesis", "card", str(tid))
+    assert "aprobada por Counsel" not in out and "Counsel aprueba" not in out
+    assert "Revisión de Counsel: tesis bien formada (no es una recomendación de operar)" in out
+    assert "VEREDICTO DEL ANALISTA: NO ENTRAR" in out
+    # the Analyst's own recommendation sits right beside Counsel's review
+    assert "Recomendación del Analista, aparte: NO ENTRAR" in out
+
+
+def test_card_without_money_never_shows_a_size_and_says_when_it_comes(run, valid):
+    tid = approve_it(run, valid, {"action": "enter", "reason": "niveles"})
+    assert run("settings", "capital", "IBKR", "25000", "USD")[0] == 0
+    assert run("settings", "set", "risk_per_trade_pct", "1")[0] == 0
+    assert "25 títulos" in show_card(run, "thesis", "card", str(tid))
+    out = show_card(run, "thesis", "card", str(tid), "--no-money")
+    assert "títulos" not in out and "25000" not in out and "capital" not in out.lower()
+    assert "después de tu" in out and "Riesgo/beneficio: 1.50" in out

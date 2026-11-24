@@ -413,8 +413,9 @@ def build_server(clients: dict, db_path=None, name: str = "analysts", notes_dir=
     @server.tool()
     def registrar_list_orders(mode: str | None = None, symbol: str | None = None, limit: int | None = None) -> str:
         """PLANNED (Registrar has no API yet; this tool makes no request). Will list real orders (registered only as the person
-        reports them: fill price, quantity, time, status, fees, deviation notes, exit reason) and simulated orders (automatic,
-        one per filed thesis), side by side. Today it only reports that it is unavailable. Returns JSON text."""
+        reports them) and simulated orders (automatic, one per filed thesis), side by side: dates, status, deviation notes and exit reason.
+        It is money-blind by contract: it will never return a size or an amount of money (no fill size, no capital), because the Analyst
+        and Counsel stay blind to the person's money. Today it only reports that it is unavailable. Returns JSON text."""
         if mode not in (None, "real", "simulated"):
             raise _tool_error("mode must be real or simulated")
         _limit(limit, 1000)
@@ -449,7 +450,7 @@ def build_server(clients: dict, db_path=None, name: str = "analysts", notes_dir=
             raise _tool_error("id must be a positive whole number")
         store = _open()
         try:
-            row = store.get(id, version)
+            row = store.get(id, version, redact_operator=True)       # the Operator's notes may carry the person's money
         except StoreError as e:
             raise _tool_error(str(e)) from None
         finally:

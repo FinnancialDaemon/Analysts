@@ -67,6 +67,22 @@ CONTROL_RE = thesis.CONTROL_RE
 ENVELOPE_FORMAT = "analysts-outbox/1"
 RECEIPT_RE = re.compile(r"^rg1:(.+):([0-9]+):([0-9a-f]{12})$")
 VENDOR_CAP = 40
+# The files whose bytes define "the Analyst's prompt" (R-99): the agent file and the skills it loads. Paths are relative to the repo root.
+PROMPT_FILES = ("agents/analyst.md", "skills/analyst/SKILL.md", "skills/thesis/SKILL.md")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def prompt_fingerprint(root=None):
+    """(sha256 hex over the prompt files' names and bytes, the file names) or (None, []) when any file is missing (an installed copy
+    without the repo files): a measurement, never a guess."""
+    root = Path(root) if root is not None else REPO_ROOT
+    h = hashlib.sha256()
+    try:
+        for rel in PROMPT_FILES:
+            h.update(rel.encode() + b"\0" + (root / rel).read_bytes() + b"\0")
+    except OSError:
+        return None, []
+    return h.hexdigest(), list(PROMPT_FILES)
 
 
 def _guard_triggers():
@@ -75,6 +91,9 @@ def _guard_triggers():
         for op in ("UPDATE", "DELETE"):
             out.append(f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} BEGIN SELECT RAISE(ABORT, 'append-only: {t}'); END;")
     return "\n".join(out)
+
+
+REDACTED_NOTE = "[redacted: operator note]"
 
 
 class AnalystStore(WakerStoreMixin):
@@ -189,7 +208,9 @@ class AnalystStore(WakerStoreMixin):
         return {"id": thesis_id, "subject": head["subject"], "state": self._state(thesis_id), "version": v["version"],
                 "content_hash": v["content_hash"], "created_at": head["created_at"]}
 
-    def get(self, thesis_id, version=None):
+    def get(self, thesis_id, version=None, *, redact_operator=False):
+        """A thesis view. `redact_operator` hides the Operator's free-text notes: they may carry the person's money (the duo stage is money-blind), so
+        every view an agent reads (Analyst, Counsel, the MCP server) uses it; the stored note, the outbox and the person's own views keep the raw text."""
         out = self._summary(thesis_id)
         if version is None:
             v = self._latest(thesis_id)
@@ -200,6 +221,10 @@ class AnalystStore(WakerStoreMixin):
         out["content"] = json.loads(v["content"])
         out["shown_version"] = v["version"]
         out["transitions"] = [dict(r) for r in self.db.execute("SELECT * FROM transitions WHERE thesis_id=? ORDER BY id", (thesis_id,))]
+        if redact_operator:
+            for t in out["transitions"]:
+                if t["actor_role"] == "operator" and t["note"]:
+                    t["note"] = REDACTED_NOTE
         out["verdicts"] = [{**dict(r), "concerns": json.loads(r["concerns"])} for r in self.db.execute("SELECT * FROM verdicts WHERE thesis_id=? ORDER BY id", (thesis_id,))]
         return out
 
@@ -307,6 +332,15 @@ class AnalystStore(WakerStoreMixin):
                 out.append(r["id"])
         return out
 
+    def analyst_identity(self):
+        """Who writes the versions frozen now: the person's declaration (`waker identity set --profile analyst`) plus the measured prompt hash.
+        Nothing is defaulted: status is declared (vendor and model), partial (some) or undeclared (none). Outside content_hash by design."""
+        vendor, model, pv = self.get_config("vendor.analyst"), self.get_config("model.analyst"), self.get_config("prompt_version.analyst")
+        status = "declared" if vendor and model else "partial" if (vendor or model or pv) else "undeclared"
+        sha, files = prompt_fingerprint()
+        return {"status": status, "vendor": vendor, "model": model, "prompt_version": pv, "prompt_sha256": sha, "prompt_files": files,
+                "source": "person_declaration"}
+
     def request_counsel(self, thesis_id, *, actor):
         state = self._state(thesis_id)
         if state not in ("draft", "revising"):
@@ -317,7 +351,7 @@ class AnalystStore(WakerStoreMixin):
             # Every frozen version is shadow-tracked by the Registrar as a simulated order, whatever Counsel or the user say.
             self._file(thesis_id, "frozen_thesis", {"thesis_id": thesis_id, "version": v["version"], "content_hash": v["content_hash"],
                                                     "origin": content["origin"], "content": content, "shadow_track": True,
-                                                    "frozen_at": thesis.iso(self.clock.now())})
+                                                    "analyst_identity": self.analyst_identity(), "frozen_at": thesis.iso(self.clock.now())})
             self._log(thesis_id, state, "submitted_to_counsel", "analyst", actor, v["version"], v["content_hash"])
         return self._summary(thesis_id)
 

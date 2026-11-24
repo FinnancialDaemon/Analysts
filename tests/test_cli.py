@@ -167,7 +167,7 @@ def test_the_analyst_command_groups_cannot_reach_operator_or_counsel_moves():
     # `card` is the person's read-only plain-text view (no wake profile may run it: PROFILE_GROUPS)
     assert thesis_cmds == {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list", "card"}
     assert _choices(parser, "counsel") == {"record"}
-    assert _choices(parser, "operator") == {"present", "decide", "recheck", "stale", "expire"}
+    assert _choices(parser, "operator") == {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}
     assert _choices(parser, "filing") == {"pending", "confirm"}
 
 
@@ -191,3 +191,11 @@ def test_no_command_anywhere_mentions_orders_engines_or_gatekeepers():
     text = (inspect.getsource(cli)).lower()
     for word in ("gatekeeper", "engine proposal", "accepted_real", "propose"):
         assert word not in text, word
+
+
+@pytest.mark.parametrize("kind", ["watchlist", "sweep"])
+def test_report_kinds_for_scans_are_saved_and_listed(run, kind):
+    code, out, _ = run("report", "save", "--kind", kind, "--title", "Sweep 2026-11-24", stdin="| DG | seasonal | 61 | score below floor | close above 50-day |")
+    assert code == 0
+    rows = json.loads(run("report", "list")[1])["reports"]
+    assert rows[0]["kind"] == kind

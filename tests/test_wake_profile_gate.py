@@ -94,7 +94,7 @@ def test_the_counsel_profile_can_read_theses(run, valid, monkeypatch):
 
 
 def set_identity(run, analyst="vendorA", counsel="vendorB", model="big-model"):
-    j(run("waker", "identity", "set", "--profile", "analyst", "--vendor", analyst))
+    j(run("waker", "identity", "set", "--profile", "analyst", "--vendor", analyst, "--model", "analyst-model"))
     j(run("waker", "identity", "set", "--profile", "counsel", "--vendor", counsel, "--model", model))
 
 
@@ -131,7 +131,7 @@ def test_the_person_without_a_profile_keeps_the_whole_cli_and_the_verdict_text_a
 
 # ---- unknown profiles and spoofing ----------------------------------------------------------------------------------
 def test_an_unknown_profile_value_fails_closed(run, valid, monkeypatch):
-    monkeypatch.setenv("ANALYSTS_WAKE_PROFILE", "operator")
+    monkeypatch.setenv("ANALYSTS_WAKE_PROFILE", "nobody")
     assert run("thesis", "list")[0] == 1 and run("settings", "show")[0] == 1
 
 
@@ -162,9 +162,9 @@ def test_launcher_per_profile_and_identity_commands(run):
 
 
 def test_identity_validation(run):
-    assert run("waker", "identity", "set", "--profile", "analyst", "--vendor", "")[0] == 1
+    assert run("waker", "identity", "set", "--profile", "analyst", "--vendor", "", "--model", "m")[0] == 1
     assert run("waker", "identity", "set", "--profile", "counsel", "--vendor", "v")[0] == 1          # counsel needs a model
-    assert run("waker", "identity", "set", "--profile", "analyst", "--vendor", "v", "--model", "m")[0] == 1
+    assert run("waker", "identity", "set", "--profile", "analyst", "--vendor", "v", "--model", "m")[0] == 0         # the Analyst model is declared since R-99
     assert run("waker", "identity", "set", "--profile", "counsel", "--vendor", "x" * 41, "--model", "m")[0] == 1
 
 

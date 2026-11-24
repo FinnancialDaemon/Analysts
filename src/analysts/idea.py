@@ -26,6 +26,8 @@ from analysts.store import AnalystStore
 from analysts.waker import USER_TEXT_CAP
 
 TOPIC = "idea"
+APPROVAL_MEANS = ("Counsel's approval means the thesis is well formed and honestly assessed; it is not a recommendation to trade "
+                  "(see the Analyst's own recommendation)")
 MAX_FILE_CHARS = 20000          # same limit as the note_get tool
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{8,200}\Z")
@@ -209,7 +211,8 @@ def _thesis_view(store, s):
     claim = c.get("claim", "")
     return {"id": s["id"], "state": s["state"], "version": s["version"], "claim": claim[:200], "edge_assessment": c.get("edge_assessment"),
             "confidence": c.get("confidence"), "interpretation": c.get("interpretation"), "assumptions": c.get("assumptions"),
-            "verdicts": [{"version": v["version"], "verdict": v["verdict"], "concerns": v["concerns"], "model": v["model"], "vendor": v["vendor"]} for v in g["verdicts"]]}
+            "verdicts": [{"version": v["version"], "verdict": v["verdict"], "concerns": v["concerns"], "model": v["model"], "vendor": v["vendor"],
+                          **({"approval_means": APPROVAL_MEANS} if v["verdict"] == "approve" else {})} for v in g["verdicts"]]}
 
 
 def _open_store(instance, clock):

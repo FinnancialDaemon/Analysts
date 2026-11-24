@@ -38,6 +38,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts radar intensity-check [--profile N --version V --horizons 20,60 --from D]   # RETRO pre-check of news intensity (counts from NewsFeeder /v1/counts, flagged retro; never writes the log)
     analysts radar run [--as-of D] | show | scoreboard [--version V] [--include-retro] | digest [--include-retro]     # pure code, no model, reads DataFeeder bars <= as_of; appends to an append-only daily log (one atomic run per version and as_of, with completeness metadata; a feeder error other than 404 aborts); scoreboard skips incomplete and retro dates by default; digest is plain text (no wake, no notify)
     analysts levels NVDA --as-of 2026-11-20 [--benchmark SPY]   # read-only price anchors from DataFeeder bars <= as_of (ATR, SMAs, swings, 52w range, gaps, earnings date); numbers only; MCP tool get_levels
+    analysts calc reward-risk|pct-change|expected-value|score-total|atr-multiple   # pure arithmetic, JSON out (no network, no database, no judgment); the agents compute nothing themselves
     analysts waker run | start | stop | status     # consumes EventHub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 
 Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --file ~/.analysts/secrets/datafeeder.token`):
@@ -51,4 +52,4 @@ Agent definitions for OpenCode: `agents/analyst.md`, `agents/counsel.md` (permis
 
 First build: MCP server (DataFeeder, NewsFeeder and EventHub live, Registrar stub PLANNED, note files), thesis/plan format and lifecycle, append-only working-copy store with a filing outbox, CLI, skills, offline tests.
 The waker (`analysts waker`, `docs/analyst.md` section 15) and the Counsel runner (a submitted round wakes profile `counsel` with its own launcher, `waker launcher set --profile counsel`, and declared vendors via `waker identity set`) are built; it ran against a fake hub and once against the real EventHub; no real LLM launcher was run.
-Not built: the Operator front end, the Counsel runner, the Registrar. See `docs/analyst.md` section 12.
+Built since: a minimal Operator (docs/analyst.md section 19), the Counsel runner and the Registrar (own repo). Not built: environment preparation, proposers, a push channel. See `docs/analyst.md` section 12.

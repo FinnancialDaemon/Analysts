@@ -52,16 +52,16 @@ def shell(rules, cmd):
 
 ANALYST_OK = ["analysts thesis draft", "analysts thesis draft --file t.json", "analysts thesis revise 3", "analysts thesis request-counsel 3", "analysts thesis withdraw 3 --note x",
               "analysts thesis shelve 3 --note x", "analysts thesis show 3 --version 2", "analysts thesis list --state draft", "analysts report save --kind analysis_request --title t",
-              "analysts report show 1", "analysts report list",
+              "analysts report show 1", "analysts report list", "analysts calc reward-risk --entry-low 100 --entry-high 102 --stop 95 --target 115", "analysts calc pct-change --from 80 --to 100", "analysts calc expected-value --p 0.4 --reward-pct 10 --risk-pct 5", "analysts calc score-total --components x", "analysts calc atr-multiple --move-pct 6 --atr-pct 2",
               "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY --condition-on symbol"]
-COUNSEL_OK = ["analysts counsel record 3 --version 1 --hash abc", "analysts thesis show 3", "analysts thesis list"]
+COUNSEL_OK = ["analysts counsel record 3 --version 1 --hash abc", "analysts thesis show 3", "analysts thesis list", "analysts calc reward-risk --entry-low 100 --entry-high 102 --stop 95 --target 115", "analysts calc pct-change --from 80 --to 100", "analysts calc expected-value --p 0.4 --reward-pct 10 --risk-pct 5", "analysts calc score-total --components x", "analysts calc atr-multiple --move-pct 6 --atr-pct 2"]
 COUNSEL_ONLY = ["analysts counsel record 3 --version 1 --hash abc"]
 ANALYST_ONLY = ["analysts thesis draft", "analysts thesis revise 3", "analysts thesis request-counsel 3", "analysts thesis withdraw 3 --note x", "analysts thesis shelve 3 --note x",
                 "analysts report save --kind k --title t", "analysts report show 1", "analysts report list",
                 "analysts study event-return --symbol AAPL --condition near_high --threshold 0.02 --lookback 60 --horizon 10 --benchmark SPY --condition-on symbol"]
 FORBIDDEN_FOR_BOTH = ["analysts operator present 3", "analysts operator decide 3 --decision accepted", "analysts filing pending", "analysts settings set max_counsel_rounds 9",
                       "analysts settings show", "analysts waker status", "analysts waker pause", "analysts waker launcher set -- x", "analysts mcp", "analysts --actor counsel thesis list",
-                      "analysts --instance x thesis list", "analysts thesisx", "rm -rf /", "curl http://x", "cat ~/.analysts/secrets/eventhub.token", "python3 -c 1", "analysts study", "analysts studyx event-return --symbol A", "opencode run x", "sh -c 'analysts thesis list'"]
+                      "analysts --instance x thesis list", "analysts thesisx", "rm -rf /", "curl http://x", "cat ~/.analysts/secrets/eventhub.token", "python3 -c 1", "analysts study", "analysts studyx event-return --symbol A", "analysts calc", "analysts calcx pct-change", "analysts calc eval 1+1", "opencode run x", "sh -c 'analysts thesis list'"]
 
 
 def violations(role, rules):

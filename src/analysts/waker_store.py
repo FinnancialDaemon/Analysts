@@ -17,17 +17,18 @@ CREATE TABLE IF NOT EXISTS wake_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at 
     profile TEXT, template TEXT, rule_ids TEXT NOT NULL, event_ids TEXT NOT NULL, scan_id INTEGER, cost_cents INTEGER NOT NULL DEFAULT 0,
     attempt INTEGER, exit_code INTEGER, thesis_id INTEGER, version INTEGER);
 CREATE TABLE IF NOT EXISTS scan_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL UNIQUE, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS candidate_wakes (id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL UNIQUE, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS waker_config (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 """
-WAKER_APPEND_ONLY = ("wake_rules_log", "wake_audit", "scan_queue")
+WAKER_APPEND_ONLY = ("wake_rules_log", "wake_audit", "scan_queue", "candidate_wakes")
 
 PROFILES = ("analyst",)            # hub rules wake the Analyst only; Counsel is woken by a submitted round (open_rounds), never by a hub event
-TEMPLATES = ("event_digest", "user_idea", "analysis_request")      # `daily_scan` is reserved for `waker scan`, `counsel_review` for a submitted round
+TEMPLATES = ("event_digest", "user_idea", "analysis_request")      # `daily_scan` is reserved for `waker scan`, `candidate_review` for `waker candidates`, `counsel_review` for a submitted round
 MATCH_FIELDS = ("kind", "source", "subject", "topic")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,39}\Z")
 SUBJECT_RE = re.compile(r"^[A-Z0-9][A-Z0-9.^=-]{0,14}\Z")
 CONFIG_KEYS = ("launcher.analyst", "launcher.counsel", "lens_file", "paused", "vendor.analyst", "vendor.counsel", "model.counsel", "model.analyst", "prompt_version.analyst")
-WAKER_COLUMNS = (("thesis_id", "INTEGER"), ("version", "INTEGER"))      # added to `wake_audit` of databases made before the Counsel runner
+WAKER_COLUMNS = (("thesis_id", "INTEGER"), ("version", "INTEGER"), ("cwake_id", "INTEGER"))      # added to `wake_audit` of databases made before the Counsel runner
 # decisions in wake_audit: launch (an attempt started; counts against the limits and the cost), woke (launcher exit 0), failed (launcher failed,
 # retried later), counsel_requested / counsel_refused (the waker sent a user idea's draft to Counsel, or was refused), skipped (deliberately not woken, with the reason), abandoned (retries used up), ignored (events no rule matches), info
 FINAL = ("woke", "skipped", "abandoned")
@@ -147,11 +148,11 @@ class WakerStoreMixin:
 
     # ---- audit -----------------------------------------------------------------------------------------------------
     def audit(self, decision, reason, *, profile=None, template=None, rule_ids=(), event_ids=(), scan_id=None, cost_cents=0, attempt=None, exit_code=None,
-              thesis_id=None, version=None):
+              thesis_id=None, version=None, cwake_id=None):
         cur = self.db.execute(
-            "INSERT INTO wake_audit (at, decision, reason, profile, template, rule_ids, event_ids, scan_id, cost_cents, attempt, exit_code, thesis_id, version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO wake_audit (at, decision, reason, profile, template, rule_ids, event_ids, scan_id, cost_cents, attempt, exit_code, thesis_id, version, cwake_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (thesis.iso(self.clock.now()), decision, reason, profile, template, json.dumps(sorted(rule_ids)), json.dumps(list(event_ids)), scan_id, cost_cents, attempt, exit_code,
-             thesis_id, version))
+             thesis_id, version, cwake_id))
         return cur.lastrowid
 
     def audit_rows(self, limit=50):
@@ -182,6 +183,27 @@ class WakerStoreMixin:
     def failed_attempts(self, scan_id):
         """Real launcher failures of a scan; an interrupt (shutdown) is not a failure."""
         return self.db.execute("SELECT COUNT(*) FROM wake_audit WHERE scan_id=? AND decision='failed' AND reason<>'interrupted'", (scan_id,)).fetchone()[0]
+
+    # ---- the candidate review wake: one per UTC day, only while candidates wait ------------------------------------------
+    def enqueue_candidate_wake(self):
+        """(wake_id, newly_queued, waiting): a wake for the Analyst to review the radar's queued candidates. Nothing is queued when no candidate is
+        waiting; one per UTC day, a second call the same day is a no-op."""
+        waiting = len(self.candidates(waiting=True))
+        if not waiting:
+            return None, False, 0
+        now = self.clock.now()
+        day = now.strftime("%Y-%m-%d")
+        cur = self.db.execute("INSERT OR IGNORE INTO candidate_wakes (day, at) VALUES (?,?)", (day, thesis.iso(now)))
+        row = self.db.execute("SELECT id FROM candidate_wakes WHERE day=?", (day,)).fetchone()
+        return row["id"], cur.rowcount == 1, waiting
+
+    def pending_candidate_wakes(self):
+        rows = self.db.execute(
+            "SELECT id, day FROM candidate_wakes WHERE id NOT IN (SELECT cwake_id FROM wake_audit WHERE cwake_id IS NOT NULL AND decision IN ('woke','skipped','abandoned')) ORDER BY id")
+        return [(r["id"], r["day"]) for r in rows]
+
+    def failed_candidate_attempts(self, cwake_id):
+        return self.db.execute("SELECT COUNT(*) FROM wake_audit WHERE cwake_id=? AND decision='failed' AND reason<>'interrupted'", (cwake_id,)).fetchone()[0]
 
     # ---- Counsel rounds: a frozen version submitted to Counsel (no hub event involved) --------------------------------------
     def _round_marks(self, thesis_id, version):

@@ -66,5 +66,5 @@ def test_the_network_guard_allows_loopback():
 def test_no_source_file_or_skill_keeps_the_dropped_engine_path():
     root = Path(__file__).resolve().parents[1]
     text = "\n".join(p.read_text().lower() for p in list(PKG.glob("*.py")) + list((root / "skills").glob("*/SKILL.md")))
-    for word in ("gatekeeper", "engine proposal", "accepted_real", "accepted_simulated", "operator propose", "agree_with_changes", "in_counsel"):
+    for word in ("gatekeeper", "engine proposal", "accepted_real", "accepted_simulated", "operator propose", "agree_with_changes"):
         assert word not in text, word

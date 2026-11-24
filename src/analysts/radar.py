@@ -1082,6 +1082,9 @@ def run(args, instance, clock, stdin, out, err):
             _emit(out, run_radar(instance, db, clock, as_of=args.as_of, version=args.version))
         elif sub == "show":
             _emit(out, show_logged(db, version=args.version, as_of=args.as_of))
+        elif sub == "enqueue":
+            from analysts import candidates
+            _emit(out, candidates.enqueue(store, clock, as_of=args.as_of, version=args.version, actor="radar enqueue", include_retro=args.include_retro))
         elif sub == "scoreboard":
             _emit(out, run_scoreboard(instance, db, clock, version=args.version, include_retro=args.include_retro))
         elif sub == "intensity-check":

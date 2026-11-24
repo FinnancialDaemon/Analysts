@@ -53,6 +53,7 @@ All commands read JSON from stdin (or `--file`) and print JSON.
 
 - `origin` is required: `analyst` for your own ideas, `user` for an `idea` message. The Registrar compares hit rates by origin, so never label a user's idea as yours or the reverse; a revision cannot change it.
 - A user idea needs `trigger: {"kind": "idea", "ref": "<hub event id>"}`, `interpretation` (the idea restated as a testable claim, at most 500 characters), `assumptions` (1 to 10 short texts, each at most 300, the readings and choices you made) and `edge_assessment` (`supported`, `weak` or `no_edge`). Analyse it neutrally: "no edge" is a valid answer. A weak or no-edge idea is still planned and filed (it is shadow-tracked and Counsel's veto applies), but its confidence cannot be `high`.
+- A draft made for a radar candidate needs `trigger: {"kind": "candidate", "ref": "<candidate id as text>"}` and origin `analyst`; without it `analysts candidate review` refuses to link it.
 - An `analysis_request` is not a thesis: the CLI refuses that trigger. Answer it with `analysts report save --kind analysis_request --title "..."`; it is not graded.
 
 Required: subject, instrument (`stock` or `etf`), direction (`long` or `short`), origin, claim, horizon_sessions (1-60), benchmark, success, invalidation, plan, as_of, evidence, risks, confidence, rationale.

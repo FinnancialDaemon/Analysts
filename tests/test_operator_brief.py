@@ -330,7 +330,7 @@ def test_brief_and_plan_are_in_the_operator_group_and_not_in_other_profiles():
 
 
 # ---- the operator profile (O7): its group, in the CLI; the workspace settings are checked when the folder exists -------------------
-OPERATOR_GROUP = {"operator": {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"},
+OPERATOR_GROUP = {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"}, "candidate": {"list", "show"},
                   "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None}
 
 

@@ -455,6 +455,10 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
             problems.append("a user idea needs interpretation: the idea restated as a testable claim, as you understood it")
         if "assumptions" not in content:
             problems.append("a user idea needs assumptions: the list of readings and choices you made where the idea was ambiguous")
+    if isinstance(trig, dict) and trig.get("kind") == "candidate":
+        ref = trig.get("ref")
+        if not (isinstance(ref, str) and re.match(r"^[1-9][0-9]{0,8}\Z", ref)):
+            problems.append("trigger {kind: candidate} needs ref: the radar candidate id as text, like \"12\"")
     if content.get("edge_assessment") in ("weak", "no_edge") and content.get("confidence") == "high":
         problems.append("confidence cannot be high when the edge is assessed weak or absent")
     for key in ("trigger", "lens"):

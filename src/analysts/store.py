@@ -19,7 +19,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from analysts import thesis
+from analysts import candidates, thesis
 from analysts.errors import StoreError, ThesisError
 from analysts.waker_store import WAKER_APPEND_ONLY, WAKER_SCHEMA, WakerStoreMixin, migrate_waker
 
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEX
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings_history (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, name TEXT NOT NULL, before TEXT, after TEXT NOT NULL, actor TEXT NOT NULL);
 """
-APPEND_ONLY = WAKER_APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history")
+APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history")
 # Settings are the person's politics: no default is adopted. name -> (minimum, what an unset value means)
 SETTINGS = {
     "max_counsel_rounds": (1, "unset: after a dispute the Analyst cannot revise or ask again; it can only shelve or withdraw (the user chose 2)"),
@@ -55,10 +55,17 @@ SETTINGS = {
     "wake_cost_cents": (1, "unset: the waker wakes nothing; the person's estimate of one wake in US cents, charged to max_daily_cost_usd per launch"),
     # the thesis card's position size (card.py), shown to the person at display time only, never stored in a thesis: both unset = no size is shown
     "capital_for_sizing": (0, "legacy single capital (a number above 0), used only when no broker capital is set with `settings capital`; unset: the card shows no size without broker capital"),
+    # idea candidates (candidates.py): the person's rules for what the radar queues for the Analyst; no default
+    "candidate_signals": (None, "unset: `radar enqueue` queues NOTHING; set: a JSON list of rules, for example " + candidates.EXAMPLE_SIGNALS + " (example, not a recommendation)"),
+    "candidate_review_ttl_hours": (1, "unset: candidates never expire; set: a queued candidate not reviewed, and a linked draft not decided, within this many hours of its last move expires (`candidate expire-due`); it also applies to rows already queued with no stored expiry (existing rows), measured from their creation"),
+    "vetted_idea_ttl_days": (1, "unset: a vetted idea never expires; set: it expires this many days after Counsel approved it; it also applies to ideas already vetted with no stored expiry (existing rows)"),
+    "max_candidates_per_day": (1, "unset: no daily cap on queued candidates"),
+    "candidate_max_age_sessions": (1, "unset: no check, a radar run of any age is enqueued; set: `radar enqueue` refuses a run older than this many sessions (weekdays, holidays not subtracted)"),
     "risk_per_trade_pct": (0, "optional fallback: the percent of capital risked down to the stop when no --risk-pct is given for the idea (above 0, at most 100); unset: the card shows no size unless the idea gives one"),
 }
 # Settings that take any number (not only whole numbers): name -> (exclusive minimum, inclusive maximum or None)
 NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100)}
+JSON_SETTINGS = ("candidate_signals",)
 BROKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,39}\Z")
 CURRENCY_RE = re.compile(r"^[A-Z]{3}\Z")
 CAPITAL_PREFIX = "capital:"
@@ -99,7 +106,7 @@ def _guard_triggers():
 REDACTED_NOTE = "[redacted: operator note]"
 
 
-class AnalystStore(WakerStoreMixin):
+class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
     def __init__(self, path, clock, *, readonly=False):
         self.path = Path(path)
         self.clock = clock
@@ -116,6 +123,8 @@ class AnalystStore(WakerStoreMixin):
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(SCHEMA)
             self.db.executescript(WAKER_SCHEMA)
+            self.db.executescript(candidates.CANDIDATE_SCHEMA)
+            candidates.migrate(self.db)
             migrate_waker(self.db)
             self.db.executescript(_guard_triggers())
             os.chmod(self.path, 0o600)
@@ -141,7 +150,9 @@ class AnalystStore(WakerStoreMixin):
     def set_setting(self, name, value, *, actor) -> bool:
         if name not in SETTINGS:
             raise StoreError(f"unknown setting {name!r}; known: {', '.join(SETTINGS)}")
-        if name in NUMBER_SETTINGS:
+        if name in JSON_SETTINGS:
+            value = candidates.validate_signals(value)
+        elif name in NUMBER_SETTINGS:
             low, high = NUMBER_SETTINGS[name]
             if (isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value in (float("inf"), float("-inf"))
                     or not value > low or (high is not None and value > high)):
@@ -261,6 +272,7 @@ class AnalystStore(WakerStoreMixin):
         at = thesis.iso(self.clock.now())
         self.db.execute("INSERT INTO transitions (thesis_id, at, from_state, to_state, actor_role, actor, version, content_hash, note) VALUES (?,?,?,?,?,?,?,?,?)",
                         (thesis_id, at, from_state, to_state, role, actor, version, content_hash, note or ""))
+        self._candidate_sync(thesis_id, to_state, note)
         if to_state not in ("draft", "revising"):          # drafts are a working copy; everything from the freeze on is filed
             self._file(thesis_id, "lifecycle", {"to_state": to_state, "from_state": from_state, "version": version, "content_hash": content_hash,
                                                 "actor_role": role, "note": note or "", "at": at})

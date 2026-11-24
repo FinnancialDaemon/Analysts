@@ -2,12 +2,13 @@
 
     analyst  : thesis draft|revise|request-counsel|withdraw|shelve|show|list, report save|list|show   (the only write path of the Analyst)
     counsel  : counsel record                                                                          (Counsel's verdict: approve, require_changes, reject)
-    operator : operator brief|plan|present|decide|recheck|stale|expire   (the Operator's Claude Code session, profile `operator`: money-blind briefing, the money plan after the person's go, records his answer;
+    operator : operator brief|plan|ideas|present|decide|recheck|stale|expire   (the Operator's Claude Code session, profile `operator`: money-blind briefing, the money plan after the person's go, records his answer;
                                                                                          the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set|capital|capital-clear, waker, radar, filing (never allow-listed for an agent); thesis card, idea card (read-only; money only for the person)
     idea     : idea submit|show|list|card   (the person's ideas to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
-    radar    : radar run|show|scoreboard|digest|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
+    candidate: candidate list|show (analyst, operator, person), review (analyst, person), expire-due (person)  (the radar's idea queue; only code vets)
+    radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     levels   : levels SYMBOL --as-of D [--benchmark B]                                                (price anchors over DataFeeder bars; analyst profile, read-only)
@@ -23,11 +24,11 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import calc, idea, levels, radar, study, thesis
+from analysts import calc, candidates, idea, levels, radar, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
-from analysts.store import NUMBER_SETTINGS, SETTINGS, VENDOR_CAP, AnalystStore
+from analysts.store import JSON_SETTINGS, NUMBER_SETTINGS, SETTINGS, VENDOR_CAP, AnalystStore
 from analysts.waker import same_vendor
 from analysts.waker_store import PROFILES, TEMPLATES
 
@@ -38,10 +39,10 @@ from analysts.waker_store import PROFILES, TEMPLATES
 # allow-list must also hold (docs/analyst.md section 6).
 PROFILE_GROUPS = {
     "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "study": {"event-return"},
-                "levels": None, "calc": set(calc.SUBCOMMANDS), "mcp": None},
+                "levels": None, "calc": set(calc.SUBCOMMANDS), "mcp": None, "candidate": {"list", "show", "review"}},
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
     # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
-    "operator": {"operator": {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"},
+    "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "show", "list", "card"},
                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
@@ -124,6 +125,9 @@ def run(args, instance, clock, stdin, out, err):
         if args.cmd == "operator" and args.sub in ("brief", "plan"):
             from analysts import desk          # read-only: the money-blind briefing and the stage-3 money plan
             return desk.run(args, instance, clock, out)
+        if args.cmd == "operator" and args.sub == "ideas":
+            from analysts import ideas         # read-only, money-free: the vetted ideas for the Operator
+            return ideas.run(args, instance, clock, out)
         if args.cmd == "idea":
             return idea.run(args, instance, clock, out, err)
         if args.cmd == "radar":
@@ -164,9 +168,10 @@ def _dispatch(args, store, stdin, out):
             _emit(out, {"changed": store.clear_capital(args.broker, actor="person")})
             return 0
         try:
-            value = float(args.value) if args.name in NUMBER_SETTINGS else int(args.value)
+            value = (json.loads(args.value) if args.name in JSON_SETTINGS else
+                     float(args.value) if args.name in NUMBER_SETTINGS else int(args.value))
         except ValueError:
-            raise AnalystsError(f"{args.name} must be a " + ("number" if args.name in NUMBER_SETTINGS else "whole number")) from None
+            raise AnalystsError(f"{args.name} must be a " + ("JSON value" if args.name in JSON_SETTINGS else "number" if args.name in NUMBER_SETTINGS else "whole number")) from None
         if isinstance(value, float) and value.is_integer():
             value = int(value)
         _emit(out, {"changed": store.set_setting(args.name, value, actor="person")})
@@ -187,6 +192,17 @@ def _dispatch(args, store, stdin, out):
             _emit(out, _shown(store.get(args.id, args.version, redact_operator=os.environ.get("ANALYSTS_WAKE_PROFILE") in ("analyst", "counsel"))))
         else:
             _emit(out, {"theses": store.list(args.state)})
+        return 0
+    if cmd == "candidate":
+        if sub == "list":
+            rows = store.candidates(args.state)
+            _emit(out, {"candidates": [candidates.labelled(c) for c in rows], "counts": store.candidate_counts(), "text_trust": candidates.TEXT_TRUST})
+        elif sub == "show":
+            _emit(out, {**candidates.labelled(store.candidate(args.id)), "history": candidates.labelled_history(store.candidate_history(args.id)), "text_trust": candidates.TEXT_TRUST})
+        elif sub == "review":
+            _emit(out, candidates.labelled(store.review_candidate(args.id, verdict=args.verdict, reason=args.reason, thesis_id=args.thesis, actor=who)))
+        else:
+            _emit(out, store.expire_due())
         return 0
     if cmd == "counsel":
         v = _read_json(args, stdin)
@@ -367,6 +383,13 @@ def _waker(args, instance, store, clock, out, err):
         if not running:
             err.write("warning: no waker is running, so the queued scan waits for `analysts waker start`\n")
         _emit(out, {"scan_id": scan_id, "queued": new, "waker_running": running})
+    elif sub == "candidates":
+        wake_id, new, waiting = store.enqueue_candidate_wake()
+        running = wakerd.read_pid(instance) is not None
+        if wake_id is not None and not running:
+            err.write("warning: no waker is running, so the queued candidate review waits for `analysts waker start`\n")
+        _emit(out, {"candidate_wake_id": wake_id, "queued": new, "waiting": waiting, "waker_running": running,
+                    **({} if waiting else {"reason": "no candidates waiting: nothing queued"})})
     elif sub == "audit":
         _emit(out, {"audit": store.audit_rows(args.limit)})
     elif sub == "status":
@@ -376,7 +399,7 @@ def _waker(args, instance, store, clock, out, err):
                     "launchers": {p: store.get_config(f"launcher.{p}") is not None for p in ("analyst", "counsel")}, "identity": _identity(store),
                     "counsel_rounds": store.open_rounds(), "pending_revisions": [{"thesis_id": t, "version": v} for t, v, _ in store.pending_revisions()], "lens_set": store.get_config("lens_file") is not None,
                     "rules": len(store.rules()), "settings": {k: store.get_setting(k) for k in waker_limits()},
-                    "pending_scans": store.pending_scans(), "last_audit": store.audit_rows(5)})
+                    "pending_scans": store.pending_scans(), "pending_candidate_wakes": [c for c, _ in store.pending_candidate_wakes()], "candidates": store.candidate_counts(), "last_audit": store.audit_rows(5)})
     else:
         return _waker_process(args, instance, store, clock, out, err)
     return 0
@@ -491,6 +514,7 @@ def build_parser():
     w.add_parser("pause", help="kill switch: while paused every wake is skipped and recorded")
     w.add_parser("resume")
     w.add_parser("scan", help="queue today's daily scan (once per UTC day; cron-friendly); the running waker applies the same limits")
+    w.add_parser("candidates", help="queue the Analyst's review of the radar's queued candidates (once per UTC day, only while candidates wait; same limits, cost cap, pause and audit)")
     wa = w.add_parser("audit", help="every wake decision, newest last")
     wa.add_argument("--limit", type=int, default=50)
     w.add_parser("status")
@@ -552,6 +576,8 @@ def build_parser():
     op.add_argument("--fill-date", action="append", default=[], metavar="ID=YYYY-MM-DD", help="the date of a real entry fill of thesis ID, as read from `registrar order list` (repeatable); the exit-by date counts from it")
     op.add_argument("--json", action="store_true", dest="as_json")
     o.add_parser("stale", help="plans past proposal_ttl_hours that need a recheck")
+    oi = o.add_parser("ideas", help="the vetted, unexpired idea candidates (no money, no model): subject, radar facts, the Analyst's call, Counsel, R:R, base rate, earnings, time left")
+    oi.add_argument("--json", action="store_true", dest="as_json")
     ex = o.add_parser("expire", help="expire one stale plan")
     ex.add_argument("id", type=int)
     ex.add_argument("--note", default="")
@@ -562,6 +588,17 @@ def build_parser():
     fc.add_argument("filing_id", type=int, nargs="?")
     fc.add_argument("--registrar-ref")
     fc.add_argument("--receipts-file", help="the Registrar's receipts file; all receipts or none")
+
+    cd = sub.add_parser("candidate", help="idea candidates queued by the radar: list|show (read-only), review (the Analyst: drop with a reason, or link a thesis), expire-due (the person's clock)").add_subparsers(dest="sub", required=True)
+    cl = cd.add_parser("list")
+    cl.add_argument("--state", default=None, choices=candidates.STATES)
+    cd.add_parser("show").add_argument("id", type=int)
+    cr = cd.add_parser("review", help="drop (with a one-line reason) or link the thesis draft you made for it; only code vets a candidate")
+    cr.add_argument("id", type=int)
+    cr.add_argument("--verdict", required=True, choices=candidates.VERDICTS)
+    cr.add_argument("--reason", default=None)
+    cr.add_argument("--thesis", type=int, default=None)
+    cd.add_parser("expire-due", help="expire queued candidates past candidate_review_ttl_hours and vetted ideas past vetted_idea_ttl_days (a clock; run it nightly)")
 
     rp = sub.add_parser("report", help="the Analyst's reports").add_subparsers(dest="sub", required=True)
     sv = rp.add_parser("save", help="body on stdin")
@@ -612,11 +649,12 @@ def build_parser():
     rd = sub.add_parser("radar", help="the sector radar: versioned profile, daily log, scoreboard, digest (pure code, the person's group)").add_subparsers(dest="sub", required=True)
     for nm, hp in (("run", "compute the radar for an as_of date from DataFeeder bars and append it to the log"), ("show", "the logged table (no feeder call)"),
                    ("scoreboard", "forward excess return of the top sector vs all sectors vs a seeded random control, with the edge line"),
-                   ("digest", "plain-text summary of the latest logged table and the scoreboard (no wake, no notification)")):
+                   ("digest", "plain-text summary of the latest logged table and the scoreboard (no wake, no notification)"),
+                   ("enqueue", "queue idea candidates from a logged date by the person's candidate_signals rules (no model, no network; unset rules queue nothing)")):
         r = rd.add_parser(nm, help=hp)
-        if nm in ("scoreboard", "digest"):
+        if nm in ("scoreboard", "digest", "enqueue"):
             r.add_argument("--include-retro", action="store_true", dest="include_retro",
-                           help="also count rows from runs with an explicit past --as-of (default: excluded; incomplete dates are always excluded)")
+                           help="also count rows from runs with an explicit past --as-of (default: excluded, and enqueue refuses such a date; incomplete dates are always excluded)")
         if nm != "scoreboard":
             r.add_argument("--as-of", default=None, dest="as_of", help="YYYY-MM-DD (run: default today UTC, bars after it are never used; show/digest: default the latest logged)")
         r.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")

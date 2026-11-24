@@ -25,6 +25,10 @@ permissions:
   - {action: shell, resource: "analysts report save *", effect: allow}
   - {action: shell, resource: "analysts report show *", effect: allow}
   - {action: shell, resource: "analysts report list *", effect: allow}
+  # The radar's idea candidates: read them, drop one with a reason or link the thesis draft made for it (only code can vet a candidate).
+  - {action: shell, resource: "analysts candidate review *", effect: allow}
+  - {action: shell, resource: "analysts candidate list *", effect: allow}
+  - {action: shell, resource: "analysts candidate show *", effect: allow}
   # Read-only base rates over DataFeeder bars (numbers only; every parameter is an argument, including --condition-on symbol|benchmark).
   - {action: shell, resource: "analysts study event-return *", effect: allow}
   # Pure arithmetic (no network, no database, no judgment): the model computes nothing itself. Same five commands as Counsel's, which recomputes them.

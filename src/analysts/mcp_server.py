@@ -24,6 +24,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
+from analysts import candidates as candidates_mod
 from analysts import levels as levels_mod
 from analysts import thesis as thesis_mod
 from analysts.clock import Clock
@@ -79,7 +80,7 @@ TOOLS = (
     Tool("registrar_list_orders", "registrar", None),
 )
 BY_NAME = {t.name: t for t in TOOLS}
-LOCAL_TOOLS = ("thesis_list", "thesis_get", "note_list", "note_get")
+LOCAL_TOOLS = ("thesis_list", "thesis_get", "candidate_list", "note_list", "note_get")
 # Computed tools: pure code (no model) over several GET routes of one service, read through the same token and client; numbers only.
 COMPUTED_TOOLS = {"get_levels": (("datafeeder", "/v1/bars/{symbol}"), ("datafeeder", "/v1/adjustments"), ("datafeeder", "/v1/earnings"))}
 EVENTHUB_LIST_LIMIT = 1000     # EventHub store.LIST_LIMIT (a test reads it from the sibling)
@@ -457,6 +458,18 @@ def build_server(clients: dict, db_path=None, name: str = "analysts", notes_dir=
             store.close()
         row["content"] = thesis_mod.label_for_reader(row["content"])
         return json.dumps(row)
+
+    @server.tool()
+    def candidate_list(state: str | None = None) -> str:
+        """The radar's idea candidates queued for review (read-only): id, subject, kind, as_of, state and radar numbers (`facts`, outside data); `reason` is the Analyst's own text (llm_authored). Money-free. `state` filters (queued, reviewing, drop, thesis_drafted, in_counsel, vetted, expired). Returns JSON text."""
+        if state is not None and state not in candidates_mod.STATES:
+            raise _tool_error(f"state must be one of {', '.join(candidates_mod.STATES)}")
+        store = _open()
+        try:
+            rows = [candidates_mod.labelled(c) for c in store.candidates(state)]
+        finally:
+            store.close()
+        return json.dumps({"candidates": rows, "text_trust": candidates_mod.TEXT_TRUST})
 
     # ---- local: the person's note files (read-only) ------------------------------------------------------------
     def _note_path(name):

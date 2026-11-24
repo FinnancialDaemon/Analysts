@@ -64,7 +64,8 @@ def test_a_dependency_down_is_reported_loudly_and_nothing_is_started(tmp_path, p
     assert f"dependency down ({named})" in (tmp_path / "notified").read_text()
     assert "radar not run: dependency down" in (logs / "radar_digest_latest.txt").read_text()
     assert (logs / "radar_digest_last_good.txt").read_text() == "OLD GOOD\n"            # the last good digest is untouched
-    assert not (tmp_path / "analysts_calls").exists()                                    # radar not even started
+    calls = tmp_path / "analysts_calls"
+    assert "radar" not in (calls.read_text() if calls.exists() else "")      # radar not even started (only the DB-only expire-due clock runs)
     assert not list(logs.glob("radar_run_*.json"))
     assert (tmp_path / "nightly_ran").exists() == pg                                    # nightly needs only Postgres
     if not pg:

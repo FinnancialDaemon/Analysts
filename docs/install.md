@@ -48,6 +48,10 @@ The launchers are the person's: `analysts waker launcher set -- ...` for the Ana
 `analysts [--home DIR] [--instance NAME] waker run --token-file <home>/secrets/waker.token` stays in the foreground, writes `<UTC time> <text>` lines to stdout (flushed), holds `<home>/instances/<name>/run/waker.pid`, and exits 0 on SIGTERM or SIGINT within a few seconds (also while the hub is down), removing the pidfile. It exits 1 when another waker of the instance runs or the token file is unreadable. Restart on failure is safe (`Last-Event-ID` and the hub cursor resume where it stopped); `--skip-backlog` skips what was missed.
 Needs EventHub on `127.0.0.1:8704` (`EVENTHUB_PORT` overrides; `live` instance +100). `waker start|stop|status` are the background form and not for systemd. The daily scan is a separate cron line, `analysts waker scan` (exit 0, once per UTC day).
 
+## deploy/ (launchers, daily script, Operator workspace)
+
+`deploy/` holds the portable launchers for the waker, `daily_after_close.sh` and the Operator workspace template, all configured by one file, `$ANALYSTS_HOME/config/launchers.env`. The person's politics (models, budget, timeout) are empty in the example and the launchers refuse to run without them (exit 2). See `deploy/README.md` for the contract, the keys and how an installer uses it; the offline tests are `tests/test_deploy*.py`.
+
 ## Uninstall
 
 Delete `.venv` and, if you like, the data home. Nothing else is installed.

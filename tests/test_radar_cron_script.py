@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-SCRIPT = Path("/Users/example/agentic_trading/design_docs/real_instance_copy/analysts_bin/daily_after_close.sh")
+SCRIPT = Path(__file__).parents[1] / "deploy/launchers/daily_after_close.sh"
 
 
 def _exe(p, body):
@@ -26,6 +26,11 @@ def _env(tmp_path, pg=True, feeder=True, radar_rc=0):
          f'echo "$@" >> "{tmp_path}/analysts_calls"\n'
          'case "$*" in *"radar run"*) echo \'{"radar": "json-payload"}\'; exit %d;; *"radar digest"*) echo "DIGEST BODY"; exit 0;; esac\n' % radar_rc)
     _exe(home / "FinnancialDaemon/Registrar/scripts/nightly.sh", f'echo ran > "{tmp_path}/nightly_ran"\n')
+    cfg = home / ".analysts/config"
+    cfg.mkdir(parents=True)
+    (cfg / "launchers.env").write_text(
+        f"ANALYSTS_BIN={home}/FinnancialDaemon/Analysts/.venv/bin/analysts\n"
+        f"REGISTRAR_SRC={home}/FinnancialDaemon/Registrar\n")
     return {"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"}, home
 
 

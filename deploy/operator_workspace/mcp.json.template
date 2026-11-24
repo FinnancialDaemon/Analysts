@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "analysts": {
+      "command": "@@ANALYSTS_BIN@@",
+      "args": ["--home", "@@ANALYSTS_HOME@@", "mcp"]
+    }
+  }
+}

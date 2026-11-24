@@ -224,7 +224,8 @@ def test_the_workspace_claude_md_mentions_ideas():
 
 # ---- the launchers, the nightly script ------------------------------------
 LAUNCHERS = (REAL / "pilot_s7/launchers/analyst_launcher.sh",
-             COPY / "analysts_bin/analyst_launcher.sh")
+             COPY / "analysts_bin/analyst_launcher.sh",
+             ROOT / "deploy/launchers/analyst_launcher.sh")
 
 
 @pytest.mark.parametrize("path", LAUNCHERS)
@@ -239,8 +240,15 @@ def test_the_analyst_launcher_may_review_but_not_expire(path):
     assert subprocess.run(["bash", "-n", str(path)]).returncode == 0
 
 
-def test_the_two_launcher_copies_agree():
+def test_the_old_launcher_copies_agree():
     assert LAUNCHERS[0].read_text() == LAUNCHERS[1].read_text()
+
+
+def test_the_deploy_launcher_keeps_the_allow_and_deny_lines():
+    def rules(p):
+        return [x for x in p.read_text().splitlines()
+                if x.startswith(("ALLOW=", "DENY="))]
+    assert rules(LAUNCHERS[2]) == rules(LAUNCHERS[1])
 
 
 def test_the_analyst_agent_file_lists_the_candidate_commands():

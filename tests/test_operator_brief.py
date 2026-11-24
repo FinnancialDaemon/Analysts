@@ -639,7 +639,7 @@ def test_operator_skill_new_rules():
                  "Do not praise, rate or pre-judge", "~/.analysts/lens.md", "below its floor"):
         assert part in op, part
     assert "only if the comparison is real" not in op
-    for p in (Path("/Users/example/FinnancialDaemon/Operator/CLAUDE.md"), ROOT.parent.parent / "agentic_trading" / "design_docs" / "real_instance_copy" / "operator_workspace" / "CLAUDE.md"):
+    for p in (ROOT / "deploy/operator_workspace/CLAUDE.md", Path("/Users/example/FinnancialDaemon/Operator/CLAUDE.md"), ROOT.parent.parent / "agentic_trading" / "design_docs" / "real_instance_copy" / "operator_workspace" / "CLAUDE.md"):
         if p.exists():
             t = p.read_text()
             assert "outside the operator profile's commands" in t and "report list|show" in t

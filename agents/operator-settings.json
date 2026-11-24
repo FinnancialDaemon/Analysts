@@ -6,8 +6,6 @@
     "allow": [
       "Bash(analysts operator brief)",
       "Bash(analysts operator brief *)",
-      "Bash(analysts operator present)",
-      "Bash(analysts operator present *)",
       "Bash(analysts operator stale)",
       "Bash(analysts operator stale *)",
       "Bash(analysts idea show)",
@@ -38,6 +36,8 @@
       "Bash(registrar order list *)"
     ],
     "ask": [
+      "Bash(analysts operator present)",
+      "Bash(analysts operator present *)",
       "Bash(analysts operator plan)",
       "Bash(analysts operator plan *)",
       "Bash(analysts operator decide)",

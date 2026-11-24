@@ -339,8 +339,9 @@ def earnings_caveats(e, as_of):
 
 # ---- assembling the report -------------------------------------------
 def compute(rows, *, symbol, as_of, bench_rows=None, benchmark=None,
-            relative_reason=None, earnings=None, notes=()):
-    """rows, bench_rows: parsed bars, oldest first. Numbers only."""
+            relative_reason=None, earnings=None, notes=(), today=None):
+    """rows, bench_rows: parsed bars, oldest first. Numbers only.
+    today: UTC YYYY-MM-DD; a last bar dated today may be partial."""
     rows = [r for r in rows if r["date"] <= as_of]
     if not rows:
         raise study.NoBars(f"no bars for {symbol} on or before {as_of}")
@@ -350,6 +351,7 @@ def compute(rows, *, symbol, as_of, bench_rows=None, benchmark=None,
     out = {"symbol": symbol, "benchmark": benchmark, "as_of": as_of,
            "last_bar_date": rows[-1]["date"],
            "stale_sessions": weekdays_after(rows[-1]["date"], as_of),
+           "partial_bar_risk": rows[-1]["date"] == today,
            "last_close": _r(last), "bars_used": len(rows),
            "first_bar_date": rows[0]["date"],
            "atr_14": _r(atr),
@@ -386,6 +388,11 @@ def _caveats(out, rows, open_missing, notes):
          "point-in-time view: later restatements or split re-adjustments "
          "can differ from what was visible on as_of"]
     c += list(notes)
+    if out["partial_bar_risk"]:
+        c.append(f"partial bar risk: the last bar "
+                 f"({out['last_bar_date']}) is "
+                 "dated today (UTC) and may be an incomplete session; its "
+                 "close, ATR, SMA and swing figures may still change")
     if out["stale_sessions"]:
         c.append(f"stale bars: the last bar ({out['last_bar_date']}) is "
                  f"{out['stale_sessions']} weekday(s) before as_of "
@@ -467,14 +474,15 @@ def gather(get, p):
         notes.append(f"history of {sym} was truncated to {study.MAX_BARS}")
     return compute(rows, symbol=sym, as_of=as_of, bench_rows=bench_rows,
                    benchmark=bench, relative_reason=reason,
-                   earnings=fetch_earnings(get, sym, as_of), notes=notes)
+                   earnings=fetch_earnings(get, sym, as_of), notes=notes,
+                   today=p.get("today"))
 
 
 def run_with(get, *, symbol, as_of, benchmark, today):
     """Validate first (no request on bad input), then read and compute."""
     p = validate(symbol=symbol, as_of=as_of, benchmark=benchmark,
                  today=today)
-    return gather(get, p)
+    return gather(get, {**p, "today": today})
 
 
 def run(instance, clock, *, symbol, as_of, benchmark):
@@ -485,4 +493,4 @@ def run(instance, clock, *, symbol, as_of, benchmark):
     feeder = study.Feeder(instance.service_url("datafeeder"),
                           study.read_token(
                               instance.token_file("datafeeder")))
-    return gather(feeder.get, p)
+    return gather(feeder.get, {**p, "today": today})

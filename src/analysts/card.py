@@ -21,7 +21,7 @@ import re
 import textwrap
 
 from analysts import calc, idea, thesis
-from analysts.errors import AnalystsError, StoreError
+from analysts.errors import AnalystsError, StoreError, ThesisError
 from analysts.store import AnalystStore
 
 WIDTH = 78
@@ -139,8 +139,10 @@ def risk_reward(content):
         r = calc.reward_risk_raw(min(levels), max(levels), stop, target, "short" if content.get("direction") == "short" else "long")
     except AnalystsError:
         return None, "la entrada no está entre el stop y el objetivo"
-    return {"entry": r["midpoint"], "entry_low": min(levels), "entry_high": max(levels), "stop": stop, "target": target,
-            "risk": r["risk"], "reward": r["reward"], "rr": r["reward_risk"]}, None
+    short = content.get("direction") == "short"
+    worst = min(levels) if short else max(levels)     # the fill that costs most: a long fills at the top of the zone, a short at the bottom
+    return {"entry": r["midpoint"], "entry_low": min(levels), "entry_high": max(levels), "entry_worst": worst, "stop": stop, "target": target,
+            "risk": r["risk"], "risk_worst": abs(worst - stop), "reward": r["reward"], "rr": r["reward_risk"]}, None
 
 
 def position_size(rr, settings, capital=None, fx=1):
@@ -159,11 +161,13 @@ def position_size(rr, settings, capital=None, fx=1):
         return None, ("tamaño: no calculable (hace falta entrada, stop y "
                       "objetivo en niveles de precio)")
     budget = cap * pct / 100
-    risk = rr["risk"] * fx
+    # size from the WORST edge of the entry zone (one level: the same as the midpoint), so a fill at the bad edge still respects the limit;
+    # the displayed R:R keeps the midpoint (the one definition in calc.reward_risk_raw)
+    risk = rr.get("risk_worst", rr["risk"]) * fx
     shares = math.floor(budget / risk + 1e-9)
     return {"shares": shares, "budget": budget, "capital": cap, "pct": pct,
             "max_loss": shares * risk,
-            "exposure": shares * rr["entry"] * fx}, None
+            "exposure": shares * rr.get("entry_worst", rr["entry"]) * fx}, None
 
 
 def _capitals(settings):
@@ -180,6 +184,42 @@ def recommendation_head(rec):
     action = rec.get("action") if isinstance(rec, dict) else None
     return {"enter": "ENTRAR", "wait": "ESPERAR",
             "avoid": "NO ENTRAR"}.get(action, "sin veredicto")
+
+
+def stance(rec):
+    """The Analyst's own call as a code: recommended | wait | not_recommended | none."""
+    action = rec.get("action") if isinstance(rec, dict) else None
+    return {"enter": "recommended", "wait": "wait", "avoid": "not_recommended"}.get(action, "none")
+
+
+def _nodot(text):
+    """Model text without its trailing periods and spaces, so the sentence we add after it does not print '..'."""
+    return str(text).strip().rstrip(".").rstrip()
+
+
+def no_recommend_text(c):
+    """The plain 'we do not recommend this' sentence, in numbers, or None when the Analyst's call is enter or absent.
+
+    Nothing here is new judgment: it restates the Analyst's own `avoid` or `wait` with the R:R, the edge and the base rate already in the thesis.
+    The person can still decide otherwise, explicitly."""
+    kind = stance(c.get("recommendation"))
+    if kind not in ("not_recommended", "wait"):
+        return None
+    rec = c["recommendation"]
+    rr, _ = risk_reward(c)
+    s = c.get("sample")
+    parts = [f"Riesgo/beneficio {rr['rr']:.2f}" if rr else "riesgo/beneficio no calculable",
+             f"ventaja: {EDGE.get(c.get('edge_assessment'), 'no evaluada')}",
+             f"tasa base: n = {s.get('n')}, {_nodot(s.get('description'))}" if isinstance(s, dict) else "tasa base: ninguna citada"]
+    if kind == "wait":
+        head = "TODAVÍA NO LO RECOMENDAMOS: el Analista dice ESPERAR"
+        tail = f" Solo si pasa: {_nodot(rec.get('wait_for'))}." if rec.get("wait_for") else ""
+    else:
+        head = "NO LO RECOMENDAMOS: el Analista dice NO ENTRAR"
+        tail = ""
+    why = f" Motivo: {_nodot(rec['reason'])}." if rec.get("reason") else ""
+    return (f"{head}. {'; '.join(parts)}.{why}{tail} Si aun así quieres operarla, dilo explícitamente: es decisión tuya, "
+            "no una recomendación nuestra.")
 
 
 def _verdict_lines(rec):
@@ -260,11 +300,22 @@ def _size_lines(rr, settings, thesis_id):
                       "objetivo en niveles de precio)")]
     fx = settings.get("fx")
     out = [f"  tamaño con tus parámetros (no es una orden), riesgo de esta "
-           f"idea {_pct(pct)}:"]
+           f"idea {_pct(pct)}; se calcula con el peor extremo de la zona de "
+           "entrada, así que la pérdida hasta el stop no pasa de tu límite:"]
+    used_fx = False
     for label, amount, cur in caps:
-        size, _ = position_size(rr, dict(settings, risk_pct=pct), amount,
-                                fx or 1)
         unit = f" {cur}" if cur else ""
+        if cur == "USD":
+            bfx = 1                      # plan prices are USD: --fx never applies to a USD capital
+        elif cur is not None and fx is None:
+            out.append(_wrap(f"{label} (capital {_n(amount)}{unit}): falta "
+                             f"--fx ({cur} por 1 USD); sin conversión no se "
+                             "calcula el tamaño", indent="    ", hang="      "))
+            continue
+        else:
+            bfx = fx or 1
+        used_fx = used_fx or bfx != 1
+        size, _ = position_size(rr, dict(settings, risk_pct=pct), amount, bfx)
         out.append(_wrap(f"{label} (capital {_n(amount)}{unit}): "
                          f"{size['shares']} títulos; pérdida hasta el stop "
                          f"{_n(size['max_loss'])} (tu límite {_n(size['budget'])}"
@@ -277,14 +328,27 @@ def _size_lines(rr, settings, thesis_id):
         elif size["exposure"] > size["capital"]:
             out.append(_wrap("ojo: la exposición a la entrada supera tu "
                              "capital", indent="      ", hang="      "))
-    if fx:
-        out.append(_wrap(f"conversión usada: 1 unidad de precio = {fx:g} "
+    if used_fx:
+        out.append(_wrap(f"conversión usada (solo capitales que no son USD): 1 USD = {fx:g} "
                          "unidades de capital", indent="    ", hang="    "))
-    else:
+    elif any(cur is None for _, _, cur in caps):
         out.append(_wrap("supone que los precios del plan están en la misma "
                          "moneda que tu capital; si no, usa --fx",
                          indent="    ", hang="    "))
     return out
+
+
+def earnings_inside_window(c):
+    """True / False computed in code from earnings.next_report_date, as_of and the plan, or None when it cannot be (no date, or the plan fields are
+    missing). The stored `inside_window` is the model's claim and is never trusted here."""
+    e, plan = c.get("earnings"), c.get("plan") or {}
+    if not isinstance(e, dict) or e.get("next_report_date") is None or e.get("source") == "unknown":
+        return None
+    try:
+        return thesis.earnings_inside_window(thesis.parse_time(c["as_of"]), e["next_report_date"], plan.get("entry_window_sessions"),
+                                             plan.get("max_holding_days"))
+    except (ThesisError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _earnings_lines(c):
@@ -294,15 +358,21 @@ def _earnings_lines(c):
         return out + ["  La tesis no trae dato de resultados."]
     src = e.get("source")
     date = e.get("next_report_date")
+    if date is not None and src == "unknown":
+        date = None                      # a date with source unknown is not a known date
     if date is None and src == "unknown":
         out.append("  Próximo reporte: desconocido (fuente: unknown)")
     elif date is None:
         out.append(f"  Próximo reporte: sin fecha conocida (fuente: {src})")
     else:
         out.append(f"  Próximo reporte: {date} (fuente: {src})")
-    inside = e.get("inside_window")
+    inside = earnings_inside_window(c)
     word = {True: "sí", False: "no", None: "no se sabe"}.get(inside, "?")
     out.append(f"  ¿Cae dentro de la ventana del plan?: {word}")
+    if date is not None and e.get("inside_window") in (True, False) and inside is not None and e["inside_window"] != inside:
+        out.append(_wrap("AVISO (earnings_window_mismatch): la tesis dice "
+                         f"{'sí' if e['inside_window'] else 'no'} pero el cálculo con as_of, la ventana de entrada y la tenencia máxima da "
+                         f"{word}; se muestra el cálculo."))
     if inside is True:
         out.append(_wrap("AVISO: el reporte de resultados cae dentro de la "
                          "ventana del plan. El precio puede abrir con un "
@@ -375,6 +445,9 @@ def render(view, *, settings, plan_status=None, no_money=False):
              f"{c.get('as_of')}",
              f"Hash: {thesis.content_hash(c)[:16]}",
              bar, ""]
+    no_rec = no_recommend_text(c)
+    if no_rec:
+        lines += [_wrap(no_rec, indent="", hang="  "), ""]
     lines += _verdict_lines(c.get("recommendation"))
     edge = c.get("edge_assessment")
     conf = c.get("confidence")

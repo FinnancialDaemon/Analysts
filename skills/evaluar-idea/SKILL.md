@@ -144,6 +144,12 @@ tarjeta de la última tesis de esa idea. Si el estado es `skipped` o
 
 - No inventes niveles, fechas de resultados ni tasas base: si un dato
   falta, dilo y ponlo en `risks` o en la tarjeta como desconocido.
+- Si tu llamada es `avoid` (o `wait`), la respuesta a la persona empieza con
+  "No lo recomendamos" (We won't recommend this, si escribió en inglés), con
+  el motivo en números (R:R, ventaja, tasa base con su n); no se la presentes
+  como una recomendación pendiente de aceptar o rechazar. Si aun así quiere
+  operarla, que lo diga explícitamente; es decisión suya. Responde siempre en
+  el idioma de su idea.
 - No suavices un `avoid` ni subas la confianza para complacer: una idea
   débil se registra igual y el Registrar la sigue en sombra.
 - No pongas tamaño, cantidad, cuenta ni broker en la tesis: la CLI lo

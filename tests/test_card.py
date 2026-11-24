@@ -122,15 +122,14 @@ def test_sizing_needs_capital_and_idea_risk_and_is_never_stored(run, valid):
     out = show_card(run, "thesis", "card", "1")
     assert card.HINT_CAPITAL + "\n" in out and card.HINT_RISK + "\n" in out
     assert "tamaño con tus parámetros" not in out
-    assert run("settings", "capital", "Actinver", "25000", "MXN")[0] == 0
+    assert run("settings", "capital", "Actinver", "25000", "USD")[0] == 0
     out = show_card(run, "thesis", "card", "1")
     assert "tamaño con tus parámetros" not in out       # capital alone: no risk
     assert "analysts thesis card 1 --risk-pct P" in out
     out = show_card(run, "thesis", "card", "1", "--risk-pct", "1")
     # floor(25000 * 1 / 100 / |190 - 180|) = 25
     assert "riesgo de esta idea 1%" in out
-    assert "Actinver (capital 25000.00 MXN): 25 títulos" in out
-    assert "misma moneda" in out
+    assert "Actinver (capital 25000.00 USD): 25 títulos" in out
     after = json.loads(run("thesis", "show", "1")[1])
     assert after["content"] == before and after["version"] == 1
     assert after["content_hash"] == t["content_hash"]
@@ -138,18 +137,43 @@ def test_sizing_needs_capital_and_idea_risk_and_is_never_stored(run, valid):
                 if k in thesis.ORDER_KEYS]
 
 
-def test_one_size_per_broker_and_fx(run, valid):
+def test_one_size_per_broker_and_fx_applies_only_to_non_usd_brokers(run, valid):
     draft(run, absolute(valid))
     assert run("settings", "capital", "Actinver", "25000", "MXN")[0] == 0
-    assert run("settings", "capital", "IBKR", "11000", "MXN")[0] == 0
+    assert run("settings", "capital", "IBKR", "11000", "USD")[0] == 0
     out = show_card(run, "thesis", "card", "1", "--risk-pct", "1.5")
-    assert "Actinver (capital 25000.00 MXN): 37 títulos" in out   # 375/10
-    assert "IBKR (capital 11000.00 MXN): 16 títulos" in out       # 165/10
+    assert "Actinver (capital 25000.00 MXN): falta --fx (MXN por 1 USD)" in out
+    assert "Actinver (capital 25000.00 MXN): " in out and "títulos" not in out.split("IBKR")[0].split("Actinver")[1]
+    assert "IBKR (capital 11000.00 USD): 16 títulos" in out       # 165/10
     out = show_card(run, "thesis", "card", "1", "--risk-pct", "1.5",
                     "--fx", "20")
     assert "Actinver (capital 25000.00 MXN): 1 títulos" in out    # 375/200
-    assert "IBKR (capital 11000.00 MXN): 0 títulos" in out
-    assert "no cabe ni un título" in out and "1 unidad de precio = 20" in out
+    assert "IBKR (capital 11000.00 USD): 16 títulos" in out       # USD ignores --fx
+    assert "falta --fx" not in out and "1 USD = 20" in out
+
+
+def test_all_non_usd_brokers_without_fx_get_no_size(run, valid):
+    draft(run, absolute(valid))
+    run("settings", "capital", "A", "25000", "MXN")
+    run("settings", "capital", "B", "9000", "EUR")
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1")
+    assert "falta --fx (MXN por 1 USD)" in out and "falta --fx (EUR por 1 USD)" in out and "títulos" not in out
+
+
+def test_sizing_uses_the_worst_edge_of_an_entry_zone(run, valid):
+    valid = absolute(valid)
+    valid["plan"]["entry"] = [{"type": "close_above", "level": 188.0}, {"type": "price_below", "level": 192.0}]
+    draft(run, valid)
+    run("settings", "capital", "B", "25000", "USD")
+    out = show_card(run, "thesis", "card", "1", "--risk-pct", "1")
+    # worst fill 192, risk 12: floor(250 / 12) = 20 shares, loss 240 <= 250; R:R keeps the midpoint 190
+    assert "20 títulos" in out and "peor extremo" in out and "Riesgo/beneficio: 1.50" in out
+
+
+def test_no_recommend_text_has_no_double_periods():
+    c = {"recommendation": {"action": "wait", "reason": "mala base.", "wait_for": "un cierre firme."}, "plan": {}}
+    text = card.no_recommend_text(c)
+    assert ".." not in text and "Motivo: mala base." in text and "Solo si pasa: un cierre firme." in text
 
 
 def test_capital_settings_validate_show_and_clear(run):
@@ -180,15 +204,15 @@ def test_fallback_risk_setting_and_legacy_capital_still_work(run, valid):
     # floor(100000 * 1 / 100 / 10) = 100
     assert "capital_for_sizing (capital 100000.00): 100 títulos" in out
     # a per-idea risk beats the fallback; broker capital beats the legacy one
-    run("settings", "capital", "B1", "10000", "MXN")
+    run("settings", "capital", "B1", "10000", "USD")
     out = show_card(run, "thesis", "card", "1", "--risk-pct", "2")
-    assert "B1 (capital 10000.00 MXN): 20 títulos" in out
+    assert "B1 (capital 10000.00 USD): 20 títulos" in out
     assert "capital_for_sizing" not in out
 
 
 def test_sizing_rounds_down_and_warns_when_nothing_fits(run, valid):
     draft(run, absolute(valid))
-    run("settings", "capital", "B", "1000", "MXN")
+    run("settings", "capital", "B", "1000", "USD")
     out = show_card(run, "thesis", "card", "1", "--risk-pct", "0.5")
     # floor(1000 * 0.5 / 100 / 10) = floor(0.5) = 0
     assert "0 títulos" in out
@@ -430,3 +454,44 @@ def test_card_without_money_never_shows_a_size_and_says_when_it_comes(run, valid
     out = show_card(run, "thesis", "card", str(tid), "--no-money")
     assert "títulos" not in out and "25000" not in out and "capital" not in out.lower()
     assert "después de tu" in out and "Riesgo/beneficio: 1.50" in out
+
+
+# ---- "No lo recomendamos": the Analyst's own no-entry call leads the card ----------------------------------------
+def test_avoid_card_leads_with_we_do_not_recommend_and_the_numbers(run, valid):
+    rec = {"action": "avoid", "reason": "tasa base pobre"}
+    t = draft(run, absolute(valid, recommendation=rec, edge_assessment="no_edge"))
+    out = show_card(run, "thesis", "card", str(t["id"]), "--no-money")
+    first = out.split("\n", 7)[7]
+    assert first.startswith("NO LO RECOMENDAMOS")
+    head = first.split("VEREDICTO")[0]
+    assert "Riesgo/beneficio 1.50" in head and "sin ventaja" in head and "tasa base" in head.lower()
+    assert "tasa base pobre" in head
+    assert "acept" not in head.lower()
+    assert "explícit" in head                       # the person can still override, explicitly
+
+
+def test_enter_card_has_no_we_do_not_recommend_line(run, valid):
+    t = draft(run, absolute(valid, recommendation={"action": "enter", "reason": "niveles"}))
+    assert "NO LO RECOMENDAMOS" not in show_card(run, "thesis", "card", str(t["id"]))
+
+
+def test_wait_card_says_not_yet(run, valid):
+    rec = {"action": "wait", "reason": "falta confirmación", "wait_for": "cierre sobre 190"}
+    t = draft(run, absolute(valid, recommendation=rec))
+    assert "TODAVÍA NO LO RECOMENDAMOS" in show_card(run, "thesis", "card", str(t["id"]))
+
+
+def test_card_recomputes_the_earnings_window_and_warns_on_a_mismatch(run, valid):
+    e = {"next_report_date": "2026-11-19", "inside_window": True, "source": "datafeeder"}
+    t = draft(run, absolute(valid, earnings=e))
+    # the stored claim is rewritten behind validation, as an old thesis could carry it
+    v = json.loads(run("thesis", "show", str(t["id"]))[1])
+    v["content"]["earnings"]["inside_window"] = False
+    assert card._earnings_lines(v["content"])[2].endswith("sí")
+    assert any("earnings_window_mismatch" in x for x in card._earnings_lines(v["content"]))
+
+
+def test_a_date_with_source_unknown_counts_as_unknown_on_the_card():
+    c = {"earnings": {"next_report_date": "2026-11-19", "inside_window": None, "source": "unknown"}}
+    out = card._earnings_lines(c)
+    assert "desconocido" in out[1] and "no se sabe" in out[2]

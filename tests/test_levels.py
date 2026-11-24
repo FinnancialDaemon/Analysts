@@ -353,7 +353,8 @@ def test_no_bar_on_or_before_as_of_is_no_bars():
 
 
 # ---- shape and validation ----------------------------------------------
-TOP = {"symbol", "benchmark", "as_of", "last_bar_date", "stale_sessions",
+TOP = {"symbol", "benchmark", "as_of", "last_bar_date",
+       "partial_bar_risk", "stale_sessions",
        "last_close", "bars_used", "first_bar_date", "atr_14", "atr_pct",
        "realized_vol_20", "sma_20", "sma_50", "sma_200", "pct_from_sma_20",
        "pct_from_sma_50", "pct_from_sma_200", "swing", "range_52w",
@@ -455,3 +456,15 @@ def test_earnings_real_datafeeder_reply_shape_and_422():
     u = levels.fetch_earnings(lambda p, q: (422, refusal), "AAA",
                               "2026-11-10")
     assert u["status"] == "unknown" and "422" in u["reason"]
+
+
+def test_last_bar_dated_today_flags_partial_bar_risk_without_refusing():
+    rows = mk([10.0] * 5)
+    last = rows[-1]["date"]
+    out = run(rows, today=last)
+    assert out["partial_bar_risk"] is True
+    assert any("partial bar risk" in c for c in out["caveats"])
+    out2 = run(rows, today="2099-01-01")
+    assert out2["partial_bar_risk"] is False
+    assert not any("partial bar" in c for c in out2["caveats"])
+    assert run(rows)["partial_bar_risk"] is False

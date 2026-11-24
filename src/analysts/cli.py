@@ -79,7 +79,15 @@ def _emit(out, data):
 
 
 def _read_json(args, stdin):
-    raw = Path(args.file).expanduser().read_text() if getattr(args, "file", None) else stdin.read()
+    if getattr(args, "file", None):
+        path = Path(args.file).expanduser().resolve()      # symlinks resolved: a link inside the folder that points outside is refused too
+        try:
+            path.relative_to(Path.cwd().resolve())
+        except ValueError:
+            raise AnalystsError("--file must be inside the current working directory (use stdin for anything else)") from None
+        raw = path.read_text()
+    else:
+        raw = stdin.read()
     try:
         return json.loads(raw)
     except ValueError:
@@ -537,6 +545,7 @@ def build_parser():
     op.add_argument("--broker", default=None)
     op.add_argument("--risk-pct", type=float, default=None, help="percent of that broker's capital risked down to the stop (required, no default)")
     op.add_argument("--fx", type=float, default=None, help="capital-currency units per 1 USD (plan prices are taken as USD); REQUIRED when the broker's capital is not in USD; ask the person, never estimate")
+    op.add_argument("--fill-date", action="append", default=[], metavar="ID=YYYY-MM-DD", help="the date of a real entry fill of thesis ID, as read from `registrar order list` (repeatable); the exit-by date counts from it")
     op.add_argument("--json", action="store_true", dest="as_json")
     o.add_parser("stale", help="plans past proposal_ttl_hours that need a recheck")
     ex = o.add_parser("expire", help="expire one stale plan")

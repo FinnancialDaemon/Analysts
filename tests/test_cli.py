@@ -35,10 +35,28 @@ def test_draft_from_stdin_prints_id_state_and_hash(run, valid):
     assert code == 0 and data["id"] == 1 and data["state"] == "draft" and len(data["content_hash"]) == 64 and err == ""
 
 
-def test_draft_from_a_file(run, valid, tmp_path):
+def test_draft_from_a_file(run, valid, tmp_path, monkeypatch):
     f = tmp_path / "t.json"
     f.write_text(json.dumps(valid))
+    monkeypatch.chdir(tmp_path)
     assert run("thesis", "draft", "--file", str(f))[0] == 0
+
+
+def test_draft_file_outside_the_working_directory_is_refused(run, valid, tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps(valid))
+    (work / "link.json").symlink_to(outside)
+    monkeypatch.chdir(work)
+    for path in (str(outside), "../outside.json", "link.json"):
+        code, out, err = run("thesis", "draft", "--file", path)
+        assert code == 1 and "working directory" in err, path
+
+
+def test_non_thesis_json_does_not_echo_its_key_names(run, tmp_path):
+    code, out, err = run("thesis", "draft", stdin=json.dumps({"secret_token_name": "x", "other": 1}))
+    assert code == 1 and "secret_token_name" not in err and "not a thesis" in err
 
 
 def test_bad_json_and_bad_thesis_exit_1_with_the_problems_on_stderr(run, valid):

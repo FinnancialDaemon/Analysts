@@ -237,11 +237,31 @@ def test_plan_computes_the_money_at_display_time(run, ready):
 
 
 def test_plan_with_fx_and_rounding(run, ready):
-    p = plan(run, ready, "--broker", "IBKR", "--risk-pct", "0.5", "--fx", "20")
+    assert run("settings", "capital", "MX", "25000", "MXN")[0] == 0
+    p = plan(run, ready, "--broker", "MX", "--risk-pct", "0.5", "--fx", "20")
     # budget 125; risk per share 10 * 20 = 200 -> 0 shares
     assert p["shares"] == 0 and any("ni un título" in w or "no cabe" in w or "zero" in w for w in p["warnings"])
-    p = plan(run, ready, "--broker", "IBKR", "--risk-pct", "1", "--fx", "0.5")
+    p = plan(run, ready, "--broker", "MX", "--risk-pct", "1", "--fx", "0.5")
     assert p["shares"] == 50 and p["max_loss"] == 250 and p["exposure"] == 4750
+
+
+def test_plan_fx_with_a_usd_broker_is_an_error(run, ready):
+    code, out, err = run("operator", "plan", str(ready), "--broker", "IBKR", "--risk-pct", "1", "--fx", "20")
+    assert code == 1 and "USD" in err and "--fx" in err
+
+
+def test_plan_takes_fill_date_like_brief(run, ready):
+    p = plan(run, ready, "--broker", "IBKR", "--risk-pct", "1", "--fill-date", f"{ready}=2026-11-11")
+    assert p["timing"]["fill_date"] == "2026-11-11" and p["timing"]["exit_by"] == "2026-11-25"
+
+
+def test_excluded_line_keeps_id_and_subject_and_says_approximate(run, valid, clock):
+    tid = approved(run, absolute(valid))
+    clock.advance(timedelta(days=10))
+    out = brief(run)
+    assert out["excluded_detail"] == [{"id": tid, "subject": "NVDA"}]
+    text = run("operator", "brief")[1]
+    assert "aprox." in text and f"#{tid} NVDA" in text
 
 
 def test_plan_refuses_without_risk_pct_or_with_bad_input(run, ready):
@@ -382,10 +402,24 @@ def test_short_signs_follow_the_direction(run, valid):
     assert "stop 200.00 (+5.26%)" in text and "objetivo 175.00 (-7.89%)" in text
 
 
-def test_earnings_date_known_but_window_unknown_is_a_warning(run, valid):
+def test_earnings_window_is_computed_in_code_not_taken_from_the_model(run, valid):
     approved(run, absolute(valid, earnings={"next_report_date": "2026-11-12", "inside_window": None, "source": "datafeeder"}))
     t = brief(run)["theses"][0]
-    assert "earnings_window_unknown" in t["warnings"] and "earnings_unknown" not in t["warnings"]
+    assert t["earnings"]["inside_window"] is True and "earnings_inside_window" in t["warnings"]
+    assert "earnings_unknown" not in t["warnings"] and "earnings_window_mismatch" not in t["warnings"]
+
+
+def test_stored_window_that_disagrees_with_the_computation_warns(run, valid):
+    from analysts import desk
+    c = absolute(valid, earnings={"next_report_date": "2026-11-12", "inside_window": False, "source": "datafeeder"})
+    e = desk._earnings(c)
+    assert e["inside_window"] is True and e["stored_inside_window"] is False
+
+
+def test_source_unknown_with_a_date_is_status_unknown(run, valid):
+    from analysts import desk
+    c = absolute(valid, earnings={"next_report_date": "2026-11-12", "inside_window": None, "source": "unknown"})
+    assert desk._earnings(c)["status"] == "unknown"
 
 
 def test_earnings_date_already_past_is_a_warning(run, valid, clock):
@@ -491,7 +525,7 @@ COPY = ROOT / "agents" / "operator-settings.json"
 def _check_settings(cfg):
     allow, deny, ask = cfg["permissions"]["allow"], cfg["permissions"]["deny"], cfg["permissions"]["ask"]
     # these stay a human prompt in the workspace even though the profile allows them
-    for cmd in ("operator decide", "operator plan", "operator recheck", "operator expire", "idea submit"):
+    for cmd in ("operator present", "operator decide", "operator plan", "operator recheck", "operator expire", "idea submit"):
         assert f"Bash(analysts {cmd} *)" in ask and f"Bash(analysts {cmd} *)" not in allow, cmd
     shells = {a[len("Bash(analysts "):-len(" *)")] for a in allow + ask if a.startswith("Bash(analysts ") and a.endswith(" *)")}
     expected = set()
@@ -538,4 +572,41 @@ def test_plan_uses_the_midpoint_of_an_entry_zone(run, valid):
     tid = approved(run, _zone(valid))
     assert run("settings", "capital", "IBKR", "25000", "USD")[0] == 0
     p = plan(run, tid, "--broker", "IBKR", "--risk-pct", "1")
-    assert p["entry"] == 190 and p["shares"] == 25 and p["rr"] == 1.5 and p["target_gain_if_hit"] == 375
+    # sized from the worst edge (192, risk 12): floor(250 / 12) = 20; R:R keeps the midpoint; the loss never exceeds the budget
+    assert p["entry"] == 190 and p["entry_worst"] == 192 and p["shares"] == 20 and p["rr"] == 1.5 and p["target_gain_if_hit"] == 300
+    assert p["max_loss"] == 240 <= p["risk_budget"]
+
+
+# ---- "No lo recomendamos" ---------------------------------------------------------------------------------------
+def test_brief_of_an_avoid_thesis_leads_with_we_do_not_recommend(run, valid):
+    approved(run, absolute(valid, recommendation={"action": "avoid", "reason": "tasa base pobre"}, edge_assessment="no_edge"))
+    data = brief(run)
+    assert data["theses"][0]["stance"] == "not_recommended"
+    code, text, err = run("operator", "brief")
+    line = next(x for x in text.splitlines() if "NO LO RECOMENDAMOS" in x)
+    assert "Riesgo/beneficio 1.50" in line and "sin ventaja" in line and "tasa base" in line.lower()
+    assert text.index("NO LO RECOMENDAMOS") < text.index("Analista (texto del modelo")
+    assert "no es una recomendación de operar" in text
+
+
+def test_brief_of_an_enter_thesis_has_no_such_line_and_stance_enter(run, valid):
+    approved(run, absolute(valid, recommendation={"action": "enter", "reason": "niveles"}))
+    assert brief(run)["theses"][0]["stance"] == "recommended"
+    assert "NO LO RECOMENDAMOS" not in run("operator", "brief")[1]
+
+
+def test_brief_without_recommendation_has_stance_none(run, valid):
+    approved(run, absolute(valid))
+    assert brief(run)["theses"][0]["stance"] == "none"
+
+
+def test_operator_and_thesis_skills_lead_with_we_do_not_recommend():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "skills"
+    for name in ("operator", "thesis", "analyst", "evaluar-idea"):
+        text = (root / name / "SKILL.md").read_text()
+        assert "No lo recomendamos" in text, name
+    op = (root / "operator" / "SKILL.md").read_text()
+    assert "We won't recommend this" in op and "explicit" in op
+    ev = (root / "evaluar-idea" / "SKILL.md").read_text()
+    assert "We won't recommend this" in ev

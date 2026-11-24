@@ -226,6 +226,30 @@ def _recommendation(problems, r):
     return out
 
 
+def add_weekdays(day, n):
+    """About `n` sessions after `day`: Monday-Friday only; market holidays are NOT known here, so the result is approximate (it can be a day early)."""
+    while n > 0:
+        day += timedelta(days=1)
+        if day.weekday() < 5:
+            n -= 1
+    return day
+
+
+def earnings_inside_window(as_of, report_date, entry_window_sessions, max_holding_days):
+    """Does the report fall inside the plan's possible life? None when a needed field is missing or unreadable.
+
+    Conservative (the widest reading): the plan may live from the as_of date to the last possible entry (as_of + entry_window_sessions WEEKDAYS,
+    holidays ignored) plus max_holding_days CALENDAR days (the Registrar counts the holding days from the entry bar). A report on or before that
+    last day is inside; a report before the as_of date was already refused. No threshold: pure date arithmetic."""
+    if not (_is_int(entry_window_sessions) and _is_int(max_holding_days)) or not isinstance(report_date, str) or not DATE_RE.match(report_date):
+        return None
+    try:
+        day = datetime.strptime(report_date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return day <= add_weekdays(as_of.date(), entry_window_sessions) + timedelta(days=max_holding_days)
+
+
 def _earnings(problems, e):
     """The next earnings report as the levels tool gave it at as_of. Optional; absent in older theses."""
     if not isinstance(e, dict):
@@ -261,6 +285,8 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
     """Return the normalised thesis (computed flags added) or raise ThesisError listing every problem."""
     if not isinstance(content, dict):
         raise ThesisError(["a thesis must be a JSON object"])
+    if content and not set(content) & FIELDS:
+        raise ThesisError(["the input is not a thesis: none of its keys is a thesis field (key names are not echoed)"])
     problems = []
     for where, key in _order_keys(content):
         problems.append(f"{where}{key}: an order is not a thesis field (no quantity, account, broker, order id or routing; the person places orders by hand)")
@@ -449,6 +475,14 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
         if as_of is not None and isinstance(nrd, str) and DATE_RE.match(nrd) and nrd < (as_of - timedelta(days=1)).date().isoformat():
             problems.append(f"earnings.next_report_date is before as_of ({nrd} < {as_of.date().isoformat()}): it must be the next report on or "
                             "after as_of (levels next_report_date), not the last one")
+        claimed = (out["earnings"] or {}).get("inside_window")
+        plan = out.get("plan") or {}
+        if as_of is not None and isinstance(claimed, bool) and (out["earnings"] or {}).get("source") != "unknown":
+            computed = earnings_inside_window(as_of, nrd, plan.get("entry_window_sessions"), plan.get("max_holding_days"))
+            if computed is not None and computed != claimed:
+                problems.append(f"earnings.inside_window is {str(claimed).lower()} but next_report_date {nrd} against as_of {as_of.date().isoformat()}, "
+                                f"entry_window_sessions {plan['entry_window_sessions']} (weekdays) and max_holding_days {plan['max_holding_days']} (calendar "
+                                f"days) gives {str(computed).lower()}: fix it or set it to null (it is computed, not judged)")
 
     if "small_sample" in flags and content.get("confidence") == "high":
         problems.append("confidence cannot be high with a small sample")

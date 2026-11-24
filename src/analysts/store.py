@@ -74,7 +74,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def prompt_fingerprint(root=None):
     """(sha256 hex over the prompt files' names and bytes, the file names) or (None, []) when any file is missing (an installed copy
-    without the repo files): a measurement, never a guess."""
+    without the repo files): a measurement, never a guess.
+
+    It hashes the prompt files of the REPO checkout (REPO_ROOT), not the copy a launcher deployed elsewhere: if the deployed copy was edited or is
+    stale, the fingerprint does not show it."""
     root = Path(root) if root is not None else REPO_ROOT
     h = hashlib.sha256()
     try:

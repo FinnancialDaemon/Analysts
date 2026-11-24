@@ -11,6 +11,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -22,6 +23,8 @@ from analysts.waker_store import SLUG_RE, SUBJECT_RE
 USER_TEXT_CAP = 512
 LENS_CAP = 8000
 TIME_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:\d\d)\Z")
+MAX_PROMPT_EVENTS = 50           # events listed in a prompt; the rest are named by count and fetched through the MCP tools
+SECRET_NAME_PARTS = ("TOKEN", "DSN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 LAUNCH_TIMEOUT_S = 1800          # mechanism, not politics: a launcher that runs longer is killed (its process group) and counts as failed
 RETRY_BASE_S, RETRY_MAX_S, MAX_ATTEMPTS = 30, 3600, 5
 HASH_RE = re.compile(r"^[0-9a-f]{64}\Z")
@@ -147,7 +150,7 @@ def revise_task(facts):
     return REVISE_TASK.format(thesis_id=tid, version=version, content_hash=h, verdict=verdict, used=used, max_rounds=limit)
 
 
-def build_prompt(template, events, lens, now, scan=False, round_=None, revision=None):
+def build_prompt(template, events, lens, now, scan=False, round_=None, revision=None, scan_day=None):
     """The wake prompt. `lens` is read_lens()'s tuple or None. Everything outside the fixed text is whitelisted fields or the person's own text."""
     counsel = template == "counsel_review"
     parts = [(COUNSEL_PREAMBLE if counsel else PREAMBLE).format(now=thesis.iso(now))]
@@ -162,26 +165,40 @@ def build_prompt(template, events, lens, now, scan=False, round_=None, revision=
         parts.append(revise_task(revision))
     else:
         parts.append(TASKS["daily_scan" if scan else template].format())
+        if scan and scan_day:
+            parts.append(f"Scan day (UTC): {scan_day}")
     if events:
-        parts.append("Events (ids, kinds, times and tickers only; fetch details through the MCP tools):\n" + "\n".join(event_line(e) for e in events))
+        shown = events[:MAX_PROMPT_EVENTS]
+        text = "Events (ids, kinds, times and tickers only; fetch details through the MCP tools):\n" + "\n".join(event_line(e) for e in shown)
+        if len(events) > len(shown):
+            text += f"\n(the list is capped at {MAX_PROMPT_EVENTS}: {len(events) - len(shown)} more events, fetch via MCP)"
+        parts.append(text)
     return "\n\n".join(parts) + "\n"
 
 
 # ---- the launcher -----------------------------------------------------------------------------------------------------
 def run_launcher(argv, prompt, *, wake_id, profile, stop=None, timeout=LAUNCH_TIMEOUT_S):
     """Run the person's launcher without a shell: the prompt on stdin, nothing from it kept. Returns (exit_code, reason); exit_code None = did not run.
-    Environment variables whose name contains TOKEN are removed; stdout and stderr are discarded (the launcher logs for itself)."""
-    env = {k: v for k, v in os.environ.items() if "TOKEN" not in k.upper()}
+    Environment variables whose name contains TOKEN, DSN, SECRET, PASSWORD, PASSWD or CREDENTIAL are removed; any API key or credential the launcher
+    needs is the launcher's own business (it reads its own file, as the shipped launchers do). stdout and stderr are discarded (the launcher logs for itself).
+    The prompt is written from a daemon thread, so a launcher that never reads stdin cannot block the timeout or `stop`."""
+    env = {k: v for k, v in os.environ.items() if not any(p in k.upper() for p in SECRET_NAME_PARTS)}
     env.update({"ANALYSTS_WAKE_ID": str(wake_id), "ANALYSTS_WAKE_PROFILE": profile})
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
     except OSError:
         return None, "launcher_not_executable"
-    try:
-        proc.stdin.write(prompt.encode())
-        proc.stdin.close()
-    except OSError:
-        pass                                            # the launcher may not read stdin
+
+    def feed():
+        try:
+            proc.stdin.write(prompt.encode())
+        except (OSError, ValueError):
+            pass                                        # the launcher may not read stdin, or exited
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError):
+            pass
+    threading.Thread(target=feed, daemon=True).start()
     deadline = time.monotonic() + timeout
     while True:
         try:
@@ -195,6 +212,10 @@ def run_launcher(argv, prompt, *, wake_id, profile, stop=None, timeout=LAUNCH_TI
             except OSError:
                 pass
             proc.wait()
+            try:
+                proc.stdin.close()                       # frees a writer blocked on a full pipe
+            except (OSError, ValueError):
+                pass
             return None, reason
 
 
@@ -212,6 +233,7 @@ class Group:
         self.events, self.rule_ids = [], set()
         self.attempts = 0
         self.due_at = None
+        self.scan_day = None
 
     def ids(self):
         src = self.round or self.revision
@@ -257,10 +279,15 @@ class Engine:
         self.seen = 0
 
     def pull_scans(self):
-        for sid in self.store.pending_scans():
+        today = self.clock.now().strftime("%Y-%m-%d")
+        for sid, day in self.store.pending_scans(with_day=True):
+            if day != today:                                  # a scan of an earlier day is not replayed as a back-to-back wake
+                self.store.audit("skipped", "scan_stale", profile="analyst", template="daily_scan", scan_id=sid)
+                continue
             key = ("analyst", f"scan:{sid}")
             if key not in self.groups:
                 g = self.groups[key] = Group("analyst", "daily_scan", self.clock.now(), scan_id=sid)
+                g.scan_day = day
                 g.due_at = g.first_at
                 g.attempts = self.store.failed_attempts(sid)
 
@@ -359,6 +386,26 @@ class Engine:
             except StoreError as err:
                 self.store.audit("counsel_refused", str(err)[:200], profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, thesis_id=tid)
 
+    def _counsel_for_revision(self, g):
+        """After a successful revision wake: if the Analyst revised but forgot `thesis request-counsel` (state `revising`, latest version without a verdict),
+        the waker sends it, as actor `waker`, under the existing round and refusal rules; a refusal is audited, never raised. If nothing was revised, audit
+        `revision_not_submitted`."""
+        tid = g.revision[0]
+        kw = dict(profile=g.profile, template=g.template, rule_ids=g.rule_ids, thesis_id=tid)
+        try:
+            state = self.store.revision_state(tid)
+        except Exception as err:
+            self.store.audit("counsel_refused", f"lookup_failed:{type(err).__name__}", **kw)
+            return
+        if state == "revising":
+            try:
+                s = self.store.request_counsel(tid, actor="waker")
+                self.store.audit("counsel_requested", "revision_auto", version=s["version"], **kw)
+            except StoreError as err:
+                self.store.audit("counsel_refused", str(err)[:200], **kw)
+        elif state == "disputed":
+            self.store.audit("info", "revision_not_submitted", version=g.revision[1], **kw)
+
     def _handle(self, key, g):
         if g.round and not any((r["thesis_id"], r["version"]) == g.round[:2] for r in self.store.open_rounds()):
             return self._finish(key, g, "skipped", "round_closed")        # a verdict arrived (or the thesis moved) while the wake waited
@@ -378,7 +425,7 @@ class Engine:
         except (OSError, ValueError, UnicodeError):
             return self._finish(key, g, "skipped", "lens_unreadable")
         cost = self.store.get_setting("wake_cost_cents")
-        prompt = build_prompt(g.template, g.events, lens, self.clock.now(), scan=g.scan_id is not None, round_=g.round, revision=g.revision)
+        prompt = build_prompt(g.template, g.events, lens, self.clock.now(), scan=g.scan_id is not None, round_=g.round, revision=g.revision, scan_day=g.scan_day)
         g.attempts += 1
         wake_id = self.store.audit("launch", "attempt", profile=g.profile, template=g.template, rule_ids=g.rule_ids,
                                    event_ids=[e["id"] for e in g.events], scan_id=g.scan_id, cost_cents=cost, attempt=g.attempts, **g.ids())
@@ -386,6 +433,8 @@ class Engine:
         if code == 0:
             if g.template == "user_idea" and g.profile == "analyst":
                 self._counsel_for_ideas(g, thesis.iso(g.first_at))
+            if g.template == "revise_disputed":
+                self._counsel_for_revision(g)
             return self._finish(key, g, "woke", "launcher_ok", exit_code=0)
         detail = why or f"exit_{code}"
         if why == "interrupted":                          # shutting down: the group stays pending, so its events are never acked and the hub replays them

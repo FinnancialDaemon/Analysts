@@ -137,3 +137,16 @@ def test_next_report_date_refuses_non_ascii_digits():
                      "inside_window": False, "source": "datafeeder"}
     with pytest.raises(ThesisError):
         thesis.validate(c, now=NOW)
+
+
+def test_inside_window_that_contradicts_the_dates_is_refused_and_null_or_unknown_is_not():
+    # as_of 2026-11-10, 3 weekdays -> 11-13, + 14 calendar days -> 2026-11-27
+    bad = {"next_report_date": "2026-12-19", "inside_window": True, "source": "datafeeder"}
+    assert "earnings.inside_window is true" in problems(with_(earnings=bad))
+    bad = {"next_report_date": "2026-11-27", "inside_window": False, "source": "datafeeder"}
+    assert "earnings.inside_window is false" in problems(with_(earnings=bad))
+    ok = {"next_report_date": "2026-11-28", "inside_window": False, "source": "datafeeder"}
+    assert thesis.validate(with_(earnings=ok), now=NOW)["earnings"] == ok
+    for e in ({"next_report_date": "2026-12-19", "inside_window": None, "source": "datafeeder"},
+              {"next_report_date": "2026-12-19", "inside_window": True, "source": "unknown"}):
+        assert thesis.validate(with_(earnings=e), now=NOW)["earnings"] == e

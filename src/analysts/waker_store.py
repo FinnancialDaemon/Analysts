@@ -173,13 +173,15 @@ class WakerStoreMixin:
         row = self.db.execute("SELECT id FROM scan_queue WHERE day=?", (day,)).fetchone()
         return row["id"], cur.rowcount == 1
 
-    def pending_scans(self):
-        """Queued scans with no final decision yet."""
-        return [r["id"] for r in self.db.execute(
-            "SELECT id FROM scan_queue WHERE id NOT IN (SELECT scan_id FROM wake_audit WHERE scan_id IS NOT NULL AND decision IN ('woke','skipped','abandoned')) ORDER BY id")]
+    def pending_scans(self, with_day=False):
+        """Queued scans with no final decision yet (ids, or (id, day) pairs)."""
+        rows = self.db.execute(
+            "SELECT id, day FROM scan_queue WHERE id NOT IN (SELECT scan_id FROM wake_audit WHERE scan_id IS NOT NULL AND decision IN ('woke','skipped','abandoned')) ORDER BY id")
+        return [(r["id"], r["day"]) if with_day else r["id"] for r in rows]
 
     def failed_attempts(self, scan_id):
-        return self.db.execute("SELECT COUNT(*) FROM wake_audit WHERE scan_id=? AND decision='failed'", (scan_id,)).fetchone()[0]
+        """Real launcher failures of a scan; an interrupt (shutdown) is not a failure."""
+        return self.db.execute("SELECT COUNT(*) FROM wake_audit WHERE scan_id=? AND decision='failed' AND reason<>'interrupted'", (scan_id,)).fetchone()[0]
 
     # ---- Counsel rounds: a frozen version submitted to Counsel (no hub event involved) --------------------------------------
     def _round_marks(self, thesis_id, version):
@@ -204,7 +206,7 @@ class WakerStoreMixin:
 
     def round_failures(self, thesis_id, version):
         _, rows = self._round_marks(thesis_id, version)
-        return sum(1 for r in rows if r["decision"] == "failed")
+        return sum(1 for r in rows if r["decision"] == "failed" and r["reason"] != "interrupted")
 
     def requeue_round(self, thesis_id, *, actor="person"):
         """The person's way to wake Counsel again for a round whose wake was final (skipped, abandoned, or a launcher that exited 0 without a verdict)."""
@@ -223,7 +225,16 @@ class WakerStoreMixin:
         since = max([r["id"] for r in rows if r["reason"] == "revise_request"], default=0)
         decided = [r for r in rows if r["id"] >= since and (r["reason"] == "revise_request" or r["decision"] in FINAL)]
         pending = bool(decided) and decided[-1]["reason"] == "revise_request"
-        return pending, sum(1 for r in rows if r["id"] > since and r["decision"] == "failed")
+        return pending, sum(1 for r in rows if r["id"] > since and r["decision"] == "failed" and r["reason"] != "interrupted")
+
+    def revision_state(self, thesis_id):
+        """The thesis state after a revision wake, but only when the latest version has no stored Counsel verdict ('disputed' is returned as is: nothing was revised)."""
+        state = self._state(thesis_id)
+        if state != "revising":
+            return state
+        v = self._latest(thesis_id)
+        row = self.db.execute("SELECT 1 FROM verdicts WHERE thesis_id=? AND version=? AND content_hash=?", (thesis_id, v["version"], v["content_hash"])).fetchone()
+        return None if row else state
 
     def revision_facts(self, thesis_id):
         """What a revision wake needs, checked: (thesis_id, version, content_hash, verdict word, rounds used, max_counsel_rounds). Raises StoreError unless

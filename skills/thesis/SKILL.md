@@ -62,6 +62,7 @@ Optional: sample, memory_claims, data_quality, trigger, lens, edge_assessment, i
 
 - `recommendation`: `{"action": "enter" | "wait" | "avoid", "reason": text (at most 300), "wait_for": text (at most 300)}`, no other keys. `wait_for` is required when the action is `wait` and refused otherwise.
   `enter`: the plan's entry conditions are expected to be met within `entry_window_sessions`. `wait`: act only if the named condition happens first. `avoid`: you advise against acting; it is still a valid thesis, filed and shadow-tracked.
+- The card and the Operator's brief turn `avoid` into a first line "No lo recomendamos" (and `wait` into "Todavía no lo recomendamos") with your R:R, edge and base rate; so write `avoid` whenever the numbers say so and give the reason in numbers. A user idea you would not trade is `avoid`, never a softened `enter`.
 - `earnings`: `{"next_report_date": "YYYY-MM-DD" or null, "inside_window": true | false | null, "source": "datafeeder" | "unknown"}`, all three keys, no others; `inside_window` must be null when the date is null; the date is the NEXT report (on or after `as_of`, the levels `next_report_date`), never `last_report_date`. Copy it from the levels report (`get_levels`); when its earnings status is unknown use source `unknown` and say so in `risks`.
 - Neither may carry a size: the person's card (`analysts thesis card ID`) computes a position size at display time from the person's own settings, and it is never stored in the thesis.
 

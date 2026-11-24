@@ -16,8 +16,11 @@ from deploy_support import (LAUNCHERS, ROOT, pilot, write_env_file,
 pytestmark = pytest.mark.unit
 
 DEPLOY = ROOT / "deploy"
-OLD = Path("/Users/example/agentic_trading/design_docs/"
-           "real_instance_copy")
+# the live masters (a copy of a real instance) are compared only on
+# request: ANALYSTS_CHECK_MASTERS=1 and ANALYSTS_MASTERS_DIR=<dir>;
+# no machine-specific path lives in the default run
+OLD = Path(os.environ["ANALYSTS_MASTERS_DIR"]) \
+    if os.environ.get("ANALYSTS_MASTERS_DIR") else None
 SHELL = sorted(DEPLOY.rglob("*.sh"))
 TEXT = [p for p in DEPLOY.rglob("*")
         if p.is_file() and p.suffix in (".sh", ".py", ".md", ".env",
@@ -83,8 +86,11 @@ def test_notools_copy_equals_the_agents_file():
 
 
 def test_live_masters_are_not_modified():
-    if os.environ.get("ANALYSTS_ALLOW_MASTER_EDITS") or not OLD.exists():
-        pytest.skip("masters absent or edits allowed")
+    if os.environ.get("ANALYSTS_CHECK_MASTERS") != "1":
+        pytest.skip("set ANALYSTS_CHECK_MASTERS=1 and ANALYSTS_MASTERS_DIR "
+                    "to compare the live masters")
+    if OLD is None or not OLD.exists():
+        pytest.skip("ANALYSTS_MASTERS_DIR is not set or does not exist")
     r = subprocess.run(["git", "-C", str(OLD), "status", "--porcelain",
                         "--", str(OLD)], capture_output=True, text=True)
     if r.returncode != 0:
@@ -247,8 +253,9 @@ def daily_env(tmp_path, notifiers=(), display=None, pg=True, feeder=True,
         p = shutil.which(t)
         if p and not (tools / t).exists():
             (tools / t).symlink_to(p)
-    write_exec(stubs / "pg_isready", f"#!/usr/bin/env bash\nexit "
-               f"{0 if pg else 2}\n")
+    write_exec(stubs / "pg_isready", f"#!/usr/bin/env bash\n"
+               f'echo "$@" >> "{tmp_path}/pg_args"\n'
+               f"exit {0 if pg else 2}\n")
     write_exec(stubs / "curl", f"#!/usr/bin/env bash\n"
                f'echo "$@" >> "{tmp_path}/curl_args"\n'
                f"exit {0 if feeder else 7}\n")
@@ -338,6 +345,49 @@ def test_daily_without_a_nightly_script_fails_loudly(tmp_path):
 def test_daily_without_analysts_bin_exits_2(tmp_path):
     env, home = daily_env(tmp_path, ANALYSTS_BIN="/no/such/analysts")
     assert sh(DAILY, env).returncode == 2
+
+
+def pg_args(tmp_path):
+    return (tmp_path / "pg_args").read_text().splitlines()
+
+
+def test_daily_pg_isready_names_its_target_by_default(tmp_path):
+    env, _ = daily_env(tmp_path)
+    assert sh(DAILY, env).returncode == 0
+    assert pg_args(tmp_path) == ["-q -t 5 -h localhost -p 5432"]
+
+
+def test_daily_pg_isready_uses_pghost_and_pgport_of_launchers_env(tmp_path):
+    env, _ = daily_env(tmp_path, PGHOST="/tmp/pg-me", PGPORT="5433")
+    assert sh(DAILY, env).returncode == 0
+    assert pg_args(tmp_path) == ["-q -t 5 -h /tmp/pg-me -p 5433"]
+
+
+def test_daily_pg_isready_port_alone_keeps_localhost(tmp_path):
+    env, _ = daily_env(tmp_path, PGPORT="5440")
+    assert sh(DAILY, env).returncode == 0
+    assert pg_args(tmp_path) == ["-q -t 5 -h localhost -p 5440"]
+
+
+def test_daily_pg_environment_wins_over_the_file(tmp_path):
+    env, _ = daily_env(tmp_path, PGHOST="/tmp/from-file", PGPORT="5433")
+    env.update(PGHOST="/tmp/from-env", PGPORT="5444")
+    assert sh(DAILY, env).returncode == 0
+    assert pg_args(tmp_path) == ["-q -t 5 -h /tmp/from-env -p 5444"]
+
+
+def test_daily_pg_down_on_the_named_target_skips_nightly(tmp_path):
+    env, home = daily_env(tmp_path, pg=False, PGHOST="/tmp/pg-me")
+    assert sh(DAILY, env).returncode != 0
+    assert "-h /tmp/pg-me" in pg_args(tmp_path)[0]
+    assert not (tmp_path / "nightly_ran").exists()
+
+
+def test_example_documents_the_optional_pg_keys_unset():
+    t = (LAUNCHERS / "launchers.env.example").read_text()
+    assert "#PGHOST=" in t and "#PGPORT=" in t
+    assert "PGHOST" not in example_values()
+    assert "PGPORT" not in example_values()
 
 
 def test_daily_never_starts_postgres_or_feeders():
@@ -437,6 +487,65 @@ def test_render_operator_wrong_link_is_refused(tmp_path):
     assert render(d, "--force").returncode == 0
     assert os.readlink(d / ".claude/skills/operator") == \
         str(ROOT / "skills/operator")
+
+
+def test_render_operator_ampersand_in_a_path_is_literal(tmp_path):
+    # bash 5.2+ treats & in a ${var//pat/repl} replacement as the match
+    d = tmp_path / "Operator"
+    r = render(d, bin_="/opt/a&b/.venv/bin/analysts",
+               ah="/home/p&q/.analysts")
+    assert r.returncode == 0, r.stderr
+    cfg = json.loads((d / ".mcp.json").read_text())["mcpServers"]["analysts"]
+    assert cfg == {"command": "/opt/a&b/.venv/bin/analysts",
+                   "args": ["--home", "/home/p&q/.analysts", "mcp"]}
+    assert "@@" not in (d / ".mcp.json").read_text()
+    # and it stays idempotent with such a path
+    assert render(d, bin_="/opt/a&b/.venv/bin/analysts",
+                  ah="/home/p&q/.analysts").returncode == 0
+
+
+def test_render_operator_check_clean_and_missing_write_nothing(tmp_path):
+    d = tmp_path / "Operator"
+    r = render(d, "--check")
+    assert r.returncode == 0, r.stderr
+    assert not d.exists()
+    assert render(d).returncode == 0
+    before = {p: p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()}
+    r = render(d, "--check")
+    assert r.returncode == 0 and "up to date" in r.stdout + r.stderr
+    assert before == {p: p.stat().st_mtime_ns for p in d.rglob("*")
+                      if p.is_file()}
+
+
+def test_render_operator_check_conflict_prints_diff_exit_1(tmp_path):
+    d = tmp_path / "Operator"
+    assert render(d).returncode == 0
+    (d / "CLAUDE.md").write_text("my own text\n")
+    (d / ".claude/skills/operator").unlink()
+    r = render(d, "--check")
+    assert r.returncode == 1
+    out = r.stdout + r.stderr
+    assert "my own text" in out and "---" in out
+    assert (d / "CLAUDE.md").read_text() == "my own text\n"
+    assert not (d / ".claude/skills/operator").exists()   # nothing repaired
+    # --force does not turn --check into a writer
+    r = render(d, "--check", "--force")
+    assert r.returncode == 1
+    assert (d / "CLAUDE.md").read_text() == "my own text\n"
+
+
+def test_render_operator_check_wrong_link_is_a_conflict(tmp_path):
+    d = tmp_path / "Operator"
+    (d / ".claude/skills").mkdir(parents=True)
+    (d / ".claude/skills/operator").symlink_to("/somewhere/else")
+    assert render(d, "--check").returncode == 1
+    assert os.readlink(d / ".claude/skills/operator") == "/somewhere/else"
+    assert not (d / "CLAUDE.md").exists()
+
+
+def test_render_operator_newline_in_a_path_is_refused(tmp_path):
+    assert render(tmp_path / "y", ah="/a\nb").returncode == 2
+    assert not (tmp_path / "y").exists()
 
 
 def test_render_operator_usage_and_bad_paths(tmp_path):

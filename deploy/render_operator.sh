@@ -1,20 +1,34 @@
 #!/usr/bin/env bash
-# render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force]
+# render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]
 # Creates the Operator workspace in DEST: CLAUDE.md, README.md, .mcp.json
 # (from the template), .claude/settings.json (agents/operator-settings.json,
 # the canonical copy) and the symlink .claude/skills/operator -> the skill.
 # Idempotent. An existing file that differs is shown as a diff and the run
 # refuses (exit 1, nothing written) unless --force.
+# --check writes NOTHING (not even DEST): it prints the diff of every file
+# that differs and exits 1 on a conflict, 0 when DEST is absent or current
+# (what a dry run needs). --check wins over --force.
+# Note: the canonical .claude/settings.json allows Read(~/.analysts/lens.md),
+# which assumes the default Analysts home; with another home the person
+# edits that line (the installer warns).
 set -eu
-usage() { echo "usage: render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force]" >&2; exit 2; }
-FORCE=0; ARGS=()
+usage() { echo "usage: render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]" >&2; exit 2; }
+FORCE=0; CHECK=0; ARGS=()
 for a in "$@"; do
-  if [ "$a" = "--force" ]; then FORCE=1; else ARGS+=("$a"); fi
+  case "$a" in
+    --force) FORCE=1 ;;
+    --check) CHECK=1 ;;
+    *) ARGS+=("$a") ;;
+  esac
 done
 [ "${#ARGS[@]}" -eq 3 ] || usage
 DEST="${ARGS[0]}"; BIN="${ARGS[1]}"; AHOME="${ARGS[2]}"
 case "$BIN$AHOME" in
   *'"'*|*'\'*|*'@@'*) echo "render_operator: paths must not contain a quote, a backslash or @@" >&2; exit 2;;
+esac
+case "$BIN$AHOME" in
+  *'
+'*) echo "render_operator: paths must not contain a newline" >&2; exit 2;;
 esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(dirname "$HERE")"
@@ -24,10 +38,16 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/.claude"
 cp "$SRCDIR/CLAUDE.md" "$SRCDIR/README.md" "$STAGE/"
 cp "$REPO/agents/operator-settings.json" "$STAGE/.claude/settings.json"
-tpl="$(cat "$SRCDIR/mcp.json.template")"
-tpl="${tpl//@@ANALYSTS_BIN@@/$BIN}"
-tpl="${tpl//@@ANALYSTS_HOME@@/$AHOME}"
-printf '%s\n' "$tpl" > "$STAGE/.mcp.json"
+# literal substitution: no ${var//pat/repl} (bash 5.2+ reads & in the replacement as the match) and no awk gsub (same quirk);
+# the values travel through the environment, so a backslash or & in them is never interpreted
+RO_BIN="$BIN" RO_HOME="$AHOME" awk '
+  function rep(s, a, b,   o, i) {
+    o = ""
+    while ((i = index(s, a)) > 0) { o = o substr(s, 1, i - 1) b; s = substr(s, i + length(a)) }
+    return o s
+  }
+  { $0 = rep($0, "@@ANALYSTS_BIN@@", ENVIRON["RO_BIN"]); $0 = rep($0, "@@ANALYSTS_HOME@@", ENVIRON["RO_HOME"]); print }
+' "$SRCDIR/mcp.json.template" > "$STAGE/.mcp.json"
 SKILL="$REPO/skills/operator"
 FILES="CLAUDE.md README.md .mcp.json .claude/settings.json"
 bad=0
@@ -44,6 +64,15 @@ if [ -e "$LINK" ] || [ -L "$LINK" ]; then
     echo "render_operator: $LINK is not a link to $SKILL" >&2
     bad=1
   fi
+fi
+if [ "$CHECK" -eq 1 ]; then
+  if [ "$bad" -eq 1 ]; then
+    echo "render_operator: --check: $DEST differs (see above); nothing was written" >&2
+    exit 1
+  fi
+  if [ -d "$DEST" ]; then echo "render_operator: --check: $DEST is up to date (nothing written)"
+  else echo "render_operator: --check: $DEST would be created (nothing written)"; fi
+  exit 0
 fi
 if [ "$bad" -eq 1 ] && [ "$FORCE" -eq 0 ]; then
   echo "render_operator: refused; nothing written (use --force to overwrite)" >&2

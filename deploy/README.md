@@ -14,7 +14,7 @@ uses sudo, or holds a secret.
                         with_timeout.py  dryrun_launcher.sh  common.sh
                         daily_after_close.sh  launchers.env.example
     deploy/operator_workspace/  CLAUDE.md  README.md  mcp.json.template
-    deploy/render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force]
+    deploy/render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]
     deploy/render_claude_mcp.sh ANALYSTS_BIN ANALYSTS_HOME OUTFILE
 
 The launchers run from one directory: `common.sh`, `with_timeout.py`,
@@ -40,6 +40,7 @@ variable of the same name wins over the file; the older `S7_ANALYSTS_BIN`,
 | `DATAFEEDER_URL` | DataFeeder base URL | `http://127.0.0.1:8703` |
 | `S7_MCP_CONFIG` | the Analyst's MCP config | `$ANALYSTS_HOME/claude-mcp.json` |
 | `S7_CLAUDE_BIN`, `S7_AGY_BIN` | the model CLIs | `command -v`, then `~/.local/bin`, else the bare name |
+| optional `PGHOST`, `PGPORT` | where PostgreSQL answers, for the readiness check of `daily_after_close.sh` (a PostgreSQL cluster of your own writes its socket folder and port here) | `localhost`, `5432` |
 | optional `ANALYSTS_SRC` | Analysts checkout (agents, skills) | derived from `ANALYSTS_BIN` (`<src>/.venv/bin/analysts`) |
 | optional `REGISTRAR_NIGHTLY` | the nightly script | `$REGISTRAR_SRC/scripts/nightly.sh` |
 
@@ -75,7 +76,10 @@ PATH is extended with Homebrew, `/usr/local/bin`, `~/.local/bin` and any
    refuses to overwrite a file that differs (it prints the diff) unless
    `--force`; it links `DEST/.claude/skills/operator` to the repo's
    `skills/operator`; `agents/operator-settings.json` stays the single
-   copy of `settings.json`.
+   copy of `settings.json`. `--check` writes nothing (not even DEST): it
+   prints the diffs and exits 1 on a conflict, so a dry run can use it.
+   The canonical settings allow `Read(~/.analysts/lens.md)`, which
+   assumes the default Analysts home: with another home, edit that line.
 5. Point the person's launcher settings at the copied scripts
    (`analysts waker launcher set -- ...`, they choose) and the cron line
    at `daily_after_close.sh`.
@@ -86,6 +90,7 @@ PATH is extended with Homebrew, `/usr/local/bin`, `~/.local/bin` and any
         tests/test_deploy_launchers.py tests/test_deploy_counsel_pack.py
 
 Bash runs against stub executables in temp directories: no network, no
-model call, no real home. `test_live_masters_are_not_modified` checks the
-old masters under `agentic_trading/design_docs/real_instance_copy` with
-`git status` and is skipped when `ANALYSTS_ALLOW_MASTER_EDITS` is set.
+model call, no real home. `test_live_masters_are_not_modified` runs only
+when `ANALYSTS_CHECK_MASTERS=1` and `ANALYSTS_MASTERS_DIR` names a checkout
+of the old masters (it then compares them with `git status`); by default
+it is skipped and no machine-specific path is in the run.

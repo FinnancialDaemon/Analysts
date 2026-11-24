@@ -38,7 +38,9 @@ DIG="$LOGDIR/radar_digest_latest.txt"
 LASTGOOD="$LOGDIR/radar_digest_last_good.txt"
 rc_total=0
 
-pg_up=1; pg_isready -q -t 5 >/dev/null 2>&1 || pg_up=0
+# the target of the Postgres check: PGHOST/PGPORT of launchers.env (a cluster the person owns writes its socket folder and port there) or of the
+# environment, else localhost:5432. A bare `pg_isready` would ask the client's compiled-in default, which may be another cluster's socket.
+pg_up=1; pg_isready -q -t 5 -h "${PGHOST:-localhost}" -p "${PGPORT:-5432}" >/dev/null 2>&1 || pg_up=0
 feeder_up=1; curl -fsS -m 5 -o /dev/null "$DATAFEEDER_URL/v1/health" >/dev/null 2>&1 || feeder_up=0
 down=""
 [ "$feeder_up" -eq 0 ] && down="datafeeder"

@@ -218,11 +218,13 @@ def test_the_analyst_agent_restates_the_user_idea_and_treats_it_as_a_hypothesis(
 def test_the_excess_return_stop_target_rule_is_stated_in_every_prompt_and_doc():
     """Pins the rule text on purpose: stop/target are optional for excess_return, required for return, and Counsel neither demands nor tolerates unjustified levels."""
     from analysts import waker
-    for path in ("agents/analyst.md", "skills/thesis/SKILL.md", "skills/analyst/SKILL.md", "docs/analyst.md"):
+    for path in ("skills/thesis/SKILL.md", "docs/analyst.md"):          # canonical places; the rest only point to the thesis skill (deduped 2026-11-24)
         text = (ROOT / path).read_text()
         assert "excess_return" in text and "stop" in text and ("omit" in text.lower() or "optional" in text.lower()), path
-    assert "never invent absolute levels" in (ROOT / "agents/analyst.md").read_text()
-    assert "never invent absolute levels" in waker.TASKS["user_idea"] and "max_holding_days must cover the success window" in waker.TASKS["user_idea"]
+    assert "never invent absolute levels" in (ROOT / "skills/thesis/SKILL.md").read_text()
+    assert "`thesis` skill, field `stop` and `target`" in (ROOT / "agents/analyst.md").read_text()
+    assert "`thesis` skill, field `stop` and `target`" in (ROOT / "skills/analyst/SKILL.md").read_text()
+    assert "thesis skill's rule" in waker.TASKS["user_idea"]
     counsel = (ROOT / "agents/counsel.md").read_text()
     assert "absolute stop or target levels that its rationale does not justify" in counsel
     assert "never demand a stop or target from an `excess_return` thesis that omits them" in counsel

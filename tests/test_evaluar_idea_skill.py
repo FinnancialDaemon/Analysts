@@ -53,9 +53,9 @@ def test_the_skill_names_the_whole_path():
 
 def test_the_skill_runs_no_other_roles_commands():
     groups = {shlex.split(c)[0] for c in commands(SKILL.read_text())}
-    assert groups <= {"idea", "levels", "study", "thesis"}
+    assert groups <= {"idea", "levels", "study", "thesis", "calc", "waker"}
     text = SKILL.read_text()
-    assert "analysts waker" not in text
+    assert {c for c in commands(text) if c.startswith("waker")} == {"waker rules list"}
     assert "settings set" not in text and "counsel record" not in text
 
 

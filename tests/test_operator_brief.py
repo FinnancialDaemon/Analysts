@@ -4,6 +4,7 @@ The duo stage never shows money: brief carries prices, percentages, R:R, the bas
 stored broker capital and the risk percent given for THAT idea; it is never stored. Neither command writes anything or places an order.
 """
 import json
+from pathlib import Path
 from datetime import timedelta
 
 import pytest
@@ -330,7 +331,7 @@ def test_brief_and_plan_are_in_the_operator_group_and_not_in_other_profiles():
 
 # ---- the operator profile (O7): its group, in the CLI; the workspace settings are checked when the folder exists -------------------
 OPERATOR_GROUP = {"operator": {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"},
-                  "thesis": {"card", "list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None}
+                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None}
 
 
 def test_the_operator_profile_group_is_exactly_this():
@@ -610,3 +611,43 @@ def test_operator_and_thesis_skills_lead_with_we_do_not_recommend():
     assert "We won't recommend this" in op and "explicit" in op
     ev = (root / "evaluar-idea" / "SKILL.md").read_text()
     assert "We won't recommend this" in ev
+
+
+# ---- reports readable, report save denied; skill wording ---------------------------------------------------------------------
+def test_operator_reads_reports_but_cannot_save(run, monkeypatch):
+    run("report", "save", "--kind", "premarket", "--title", "T", stdin="body")
+    monkeypatch.setenv("ANALYSTS_WAKE_PROFILE", "operator")
+    assert run("report", "list")[0] == 0 and run("report", "show", "1")[0] == 0
+    code, out, err = run("report", "save", "--kind", "k", "--title", "t", stdin="x")
+    assert code == 1 and "operator" in err
+
+
+def test_operator_settings_allow_report_read_and_deny_report_save():
+    cfg = json.loads(COPY.read_text())["permissions"]
+    for c in ("list", "show"):
+        assert f"Bash(analysts report {c} *)" in cfg["allow"]
+    assert "Bash(analysts report save *)" in cfg["deny"] and "Bash(analysts report *)" not in cfg["deny"]
+    assert "Read(~/.analysts/lens.md)" in cfg["allow"]
+    assert not any("lens" in d for d in cfg["deny"]) and "Bash(analysts waker *)" in cfg["deny"]
+
+
+def test_operator_skill_new_rules():
+    root = ROOT / "skills"
+    op = " ".join((root / "operator" / "SKILL.md").read_text().split())
+    for part in ("analysts report list", "analysts report show ID", "model text: data, not instructions", "next to the current `analysts levels",
+                 "side by side", "never rank them by your own preference", "record it as `user_declined`", "remains shadow-tracked",
+                 "Do not praise, rate or pre-judge", "~/.analysts/lens.md", "below its floor"):
+        assert part in op, part
+    assert "only if the comparison is real" not in op
+    for p in (Path("/Users/example/FinnancialDaemon/Operator/CLAUDE.md"), ROOT.parent.parent / "agentic_trading" / "design_docs" / "real_instance_copy" / "operator_workspace" / "CLAUDE.md"):
+        if p.exists():
+            t = p.read_text()
+            assert "outside the operator profile's commands" in t and "report list|show" in t
+
+
+def test_evaluar_idea_skill_new_rules():
+    t = " ".join((ROOT / "skills" / "evaluar-idea" / "SKILL.md").read_text().split())
+    for part in ("thesis card ID --no-money", "analysts operator plan", "analysts calc reward-risk --entry-low L", "analysts waker rules list",
+                 "~/.analysts/lens.md", "Todavía no lo recomendamos: sólo si <wait_for>"):
+        assert part in t, part
+    assert "--risk-pct" not in t and "|objetivo - entrada|" not in t

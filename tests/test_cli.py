@@ -217,3 +217,18 @@ def test_report_kinds_for_scans_are_saved_and_listed(run, kind):
     assert code == 0
     rows = json.loads(run("report", "list")[1])["reports"]
     assert rows[0]["kind"] == kind
+
+
+def test_report_save_file_reads_inside_cwd_only(run, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "body.md").write_text("from file")
+    code, out, _ = run("report", "save", "--kind", "premarket", "--title", "F", "--file", "body.md")
+    assert code == 0
+    assert json.loads(run("report", "show", str(json.loads(out)["id"]))[1])["body"]["text"] == "from file"
+    outside = tmp_path.parent / "outside_body.md"
+    outside.write_text("x")
+    (tmp_path / "link.md").symlink_to(outside)
+    for f in ("link.md", str(outside)):
+        code, _, err = run("report", "save", "--kind", "k", "--title", "t", "--file", f)
+        assert code == 1 and "current working directory" in err
+    assert run("report", "save", "--kind", "k", "--title", "t", "--file", "missing.md")[0] == 1

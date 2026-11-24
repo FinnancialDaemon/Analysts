@@ -42,7 +42,8 @@ NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,39}\Z")
 ROUND = 10
 REQUIRED = ("name", "benchmark", "sectors", "rank_window", "windows", "trend_averages", "breadth_average", "rotation_sessions", "rank_change_n", "min_sample_n",
             "forward_horizons", "stale_days", "n_boot", "ci_level", "control_seed", "control_draws", "context_ratios", "context_levels", "sector_map")
-OPTIONAL = ("note", "news_intensity")
+OPTIONAL = ("note", "news_intensity", "min_span_multiple")
+DEFAULT_MIN_SPAN_MULTIPLE = 10          # code default when the profile has no min_span_multiple: an example, not a recommendation (profile hashes are unchanged)
 RADAR_TABLES = ("radar_profiles", "radar_adopted", "radar_log", "radar_runs", "radar_meta", "radar_news")
 
 SCHEMA = """
@@ -179,6 +180,8 @@ def validate_profile(cfg):
         "context_ratios": [[_sym("context_ratios", a), _sym("context_ratios", b)] for a, b in ratios],
         "context_levels": [_sym("context_levels", s) for s in levels], "sector_map": out_map,
     }
+    if "min_span_multiple" in cfg:                 # optional politics: K, the least span of logged sessions as a multiple of each horizon; absent = code default, hash unchanged
+        out["min_span_multiple"] = _int("min_span_multiple", cfg["min_span_multiple"], 1, 1000)
     if "news_intensity" in cfg:                    # optional; a profile without the block keeps its exact old canonical form and hash
         out["news_intensity"] = ni.validate_block(cfg["news_intensity"])
     return out
@@ -578,6 +581,19 @@ def criterion_text(cfg):
             f"one-sided at level {(1 + ci) / 2:.3f}; no correction for testing {len(cfg['forward_horizons'])} horizon(s)")
 
 
+def min_span(cfg):
+    """(K, is_default): the person's min_span_multiple, or the labelled code default."""
+    k = cfg.get("min_span_multiple")
+    return (DEFAULT_MIN_SPAN_MULTIPLE, True) if k is None else (k, False)
+
+
+def span_rule_text(cfg):
+    k, dflt = min_span(cfg)
+    return (f"an interval is computed only when the span of logged as_of sessions is at least {k} x the horizon (min_span_multiple={k}"
+            + (", example default 10, not a recommendation; set min_span_multiple in the profile to change it" if dflt else ", from the profile") +
+            "); overlapping forward windows make a shorter span carry too few independent windows, so no interval and no edge is reported")
+
+
 def block_rule_text(cfg):
     return (f"bootstrap blocks are built on the {cfg['benchmark']} session calendar: a block is the observations whose session index lies within h sessions of the block "
             f"start (h = each horizon, {', '.join(str(h) for h in cfg['forward_horizons'])}), so a block never spans more than h sessions whatever the gaps in the log")
@@ -597,10 +613,14 @@ def _horizon_block(cfg, h, use):
     pos = [o["pos"] for o in use]
     diff = [t - a for t, a in zip(tops, alls)]
     seed = cfg["control_seed"] + h
-    top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
-    diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed, pos)
     n = len(tops)
+    k, dflt = min_span(cfg)
+    span = (pos[-1] - pos[0] + 1) if pos else 0
+    enough = span >= k * h
+    top_ci = block_bootstrap(tops, h, cfg["n_boot"], cfg["ci_level"], seed, pos) if enough else None
+    diff_ci = block_bootstrap(diff, h, cfg["n_boot"], cfg["ci_level"], seed, pos) if enough else None
     return {
+        "span_sessions": span, "min_span_sessions": k * h, "min_span_multiple": k, "min_span_multiple_is_default": dflt, "insufficient_span": not enough,
         "n": n, "top": {**_stat(tops), "interval": top_ci}, "all_sectors": {"mean": _stat(alls)["mean"]},
         "random_control": {"mean": _stat(ctls)["mean"], "seed": cfg["control_seed"], "draws": cfg["control_draws"], "informational": True},
         "difference_top_minus_all": {"mean": _stat(diff)["mean"], "interval": diff_ci},
@@ -609,9 +629,13 @@ def _horizon_block(cfg, h, use):
     }, n, diff_ci
 
 
-def _edge_reason(cfg, h, n, diff_ci):
+def _edge_reason(cfg, h, n, diff_ci, block=None):
     if n < cfg["min_sample_n"]:
         return f"horizon {h}: n={n} < min_sample_n={cfg['min_sample_n']}"
+    if block is not None and block.get("insufficient_span"):
+        k = block["min_span_multiple"]
+        return (f"horizon {h}: insufficient independent windows (span {block['span_sessions']} sessions < {k} x h = {block['min_span_sessions']}"
+                + ("; example default 10, not a recommendation" if block["min_span_multiple_is_default"] else "") + ")")
     if diff_ci is None or diff_ci[0] <= 0:
         return f"horizon {h}: interval for top-minus-all is {list(diff_ci) if diff_ci else None}, not above zero"
     return None
@@ -659,7 +683,7 @@ def scoreboard(db, cfg, prof, series, include_retro=False):
         out[str(h)] = {
             **block, "n_with_retro": len(obs), "n_without_retro": sum(not o["retro"] for o in obs), "pending_future": pending, "missing_data": missing,
         }
-        why = _edge_reason(cfg, h, n, diff_ci)
+        why = _edge_reason(cfg, h, n, diff_ci, block)
         if why:
             reasons.append(why)
         if missing:
@@ -671,8 +695,9 @@ def scoreboard(db, cfg, prof, series, include_retro=False):
         "dates_used": len(selected), "dates_excluded_incomplete": len(incomplete), "dates_excluded_incomplete_list": incomplete,
         "dates_excluded_retro": 0 if include_retro else sum(1 for d in days if complete[d]["retro"]), "include_retro": bool(include_retro),
         "looks": looks(db, prof["hash"]), "horizons": out, "edge_line": line, "edge_reasons": reasons,
-        "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg),
+        "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg), "span_rule": span_rule_text(cfg),
         "caveats": [
+            "scoreboard entry is the as_of close, which is not executable: results are optimistic by about one session (the computation is unchanged on purpose: changing it would change the experiment)",
             "forward windows of neighbouring as_of dates overlap, so n overstates the independent evidence; the interval uses moving blocks as long as the horizon in sessions",
             "dates whose universe was incomplete (a sector was unavailable) are excluded, so every date compares the same sectors; retro dates (an explicit past --as-of) are "
             "excluded unless --include-retro, because the person chose them; migrated rows (logged before metadata existed) count as not retro",
@@ -904,7 +929,7 @@ def intensity_check(cfg, prof, series, rows, horizons, start, notes=()):
                     obs.append({"day": d, "pos": cal.idx[d], "top": ex[top], "all": math.fsum(ex.values()) / len(ex), "ctl": _control(cfg, h, d, ex)})
                 block_h, n, diff_ci = _horizon_block(cfg, h, obs)
                 hz[str(h)] = {**block_h, "pending_future": pending, "missing_data": missing}
-                why = _edge_reason(cfg, h, n, diff_ci)
+                why = _edge_reason(cfg, h, n, diff_ci, block_h)
                 if why:
                     reasons.append(why)
                 if missing:
@@ -916,7 +941,7 @@ def intensity_check(cfg, prof, series, rows, horizons, start, notes=()):
         "profile": {"name": prof["name"], "version": prof["version"], "hash": prof["hash"]}, "retro": True, "statement": RETRO_STATEMENT,
         "from": start, "sessions_in_range": len(days), "horizons": list(horizons), "news_intensity_params": block,
         "counts_rows": len(rows), "counts_rows_retro": retro_rows, "counts_rows_suspect_excluded": sum(1 for r in rows if r["suspect_outage"]),
-        "results": results, "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg),
+        "results": results, "edge_criterion": criterion_text(cfg), "bootstrap_block_rule": block_rule_text(cfg), "span_rule": span_rule_text(cfg),
         "caveats": [ni.CAVEAT, "the top-intensity sector is compared with the mean of the sectors that had a value that day (at least 3); the interval is two-sided "
                     "and the edge line only tests its lower bound above zero (a negative relation would not pass)",
                     "forward windows of neighbouring dates overlap, so n overstates the independent evidence; blocks as long as the horizon in sessions are used",
@@ -1000,17 +1025,18 @@ def digest_text(shown, sb, sb_error=None):
     if p.get("note"):
         lines.append(f"profile note: {p['note']}")
     lk = shown["looks"]
-    lines.append(f"looks at this version: {lk['runs']} runs on {lk['as_of_dates']} as_of dates")
+    lines.append(f"looks at this version: {lk['runs']} invocations of `radar run` (duplicates of an as_of date are ignored, not logged again); {lk['as_of_dates']} distinct as_of dates")
     mt = shown.get("meta")
     if mt and not mt["complete"]:
         lines.append(f"INCOMPLETE date: {mt['n_ranked']} of {mt['universe_size']} sectors ranked; the scoreboard excludes it")
-    lines.append("rank  etf    rs_short  rs_long   vs_fast  vs_slow  breadth  rank_change")
+    lines.append("rank  etf    rs_short  rs_long   vs_fast  vs_slow  own-names above 50d (n)  rank_change")
     for r in shown["table"]:
         flag = "" if r.get("rank_change_flag") is not True else " *"
         ch = "n/a" if r.get("rank_change") is None else f"{r['rank_change']:+d}{flag}"
         lines.append(f"{r['rank']:>4}  {r['symbol']:<5}  {_pct(r['rs_short']):>8}  {_pct(r['rs_long']):>8}  {_pct(r['dist_fast']):>7}  {_pct(r['dist_slow']):>7}  "
-                     f"{_share(r['breadth']):>7}  {ch}")
+                     f"{_share(r['breadth']):>23}  {ch}")
     lines.append("* = rank change at or beyond the profile's rank_change_n. Context-only metrics are in `analysts radar run`; they are never scored.")
+    lines.append("own-names above 50d (n) = above/counted of the person's own watchlist names mapped to that sector (the average is the profile's breadth_average), NOT constituent breadth; shares are not comparable across sectors with different counts")
     lines.extend(_news_digest_lines(shown.get("news_intensity")))
     if sb is None:
         lines.append(f"scoreboard unavailable: {sb_error}")
@@ -1022,8 +1048,10 @@ def digest_text(shown, sb, sb_error=None):
         lines.append(f"  {h} sessions: n={v['n']} (without retro {v['n_without_retro']}, with retro {v['n_with_retro']}) pending_future={v['pending_future']} "
                      f"missing_data={v['missing_data']} | top {_pct(v['top']['mean'])} hit {v['top']['hit_rate']} | all sectors {_pct(v['all_sectors']['mean'])} | "
                      f"random control {_pct(v['random_control']['mean'])} | top-minus-all {_pct(v['difference_top_minus_all']['mean'])} "
-                     f"interval {'n/a' if ci is None else f'[{_pct(ci[0])}, {_pct(ci[1])}]'} (blocks of {v['interval_block_sessions']} sessions)")
+                     f"interval {('n/a (insufficient independent windows: span ' + str(v['span_sessions']) + ' sessions < ' + str(v['min_span_multiple']) + ' x h = ' + str(v['min_span_sessions']) + ')') if v['insufficient_span'] else 'n/a' if ci is None else f'[{_pct(ci[0])}, {_pct(ci[1])}]'} (blocks of {v['interval_block_sessions']} sessions)")
     lines.append(sb["bootstrap_block_rule"])
+    lines.append(sb["span_rule"])
+    lines.append("entry is the as_of close, which is not executable: results are optimistic by about one session")
     lines.append(sb["edge_criterion"])
     lines.append("the random control is informational and not part of the edge criterion")
     lines.append(sb["edge_line"] + (" (" + "; ".join(sb["edge_reasons"]) + ")" if sb["edge_reasons"] else ""))

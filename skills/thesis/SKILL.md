@@ -113,8 +113,8 @@ The CLI refuses unknown fields, so nothing from a scan record is added as a fiel
     analysts thesis shelve ID --note "no agreement"
     analysts thesis show ID [--version N]          # content, lifecycle log, Counsel verdicts (all rounds)
     analysts thesis list [--state STATE]
-    analysts report save --kind analysis_request --title "..." < body.txt
-    analysts report save --kind sweep|watchlist --title "..." < body.txt     # a scan's summary and its watchlist table (not theses)
+    analysts report save --kind analysis_request --title "..." --file body.txt
+    analysts report save --kind sweep|watchlist --title "..." --file body.txt     # a scan's summary and its watchlist table (not theses)
 
 States: `draft`, `submitted_to_counsel`, `disputed`, `revising`, `shelved`, `withdrawn`, `approved_by_counsel`, `presented_to_user`, `user_accepted`, `user_declined`, `expired`. You make the first moves; Counsel's verdicts (`approve`, `require_changes`, `reject`) and the Operator's moves are not yours.
 Counsel is a veto: you can never override it, identical content cannot be resubmitted, and its dissent is never deleted.

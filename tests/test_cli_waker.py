@@ -106,4 +106,7 @@ def test_help_labels_the_examples_and_the_group_is_the_persons(run):
 def test_no_skill_gives_an_agent_the_waker_group():
     from pathlib import Path
     for p in (Path(cli.__file__).resolve().parents[2] / "skills").glob("*/SKILL.md"):
-        assert "analysts waker" not in p.read_text()
+        text = p.read_text()
+        if p.parent.name == "evaluar-idea":          # the one read-only exception: `analysts waker rules list` (duplicate-thesis check)
+            text = text.replace("analysts waker rules list", "")
+        assert "analysts waker" not in text

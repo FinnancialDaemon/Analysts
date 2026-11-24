@@ -42,7 +42,7 @@ PROFILE_GROUPS = {
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
     # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
     "operator": {"operator": {"brief", "plan", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "show", "list", "card"},
-                 "thesis": {"card", "list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
+                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
 
@@ -78,16 +78,20 @@ def _emit(out, data):
     out.write(json.dumps(data, sort_keys=True) + "\n")
 
 
+def _read_cwd_file(name):
+    path = Path(name).expanduser().resolve()      # symlinks resolved: a link inside the folder that points outside is refused too
+    try:
+        path.relative_to(Path.cwd().resolve())
+    except ValueError:
+        raise AnalystsError("--file must be inside the current working directory (use stdin for anything else)") from None
+    try:
+        return path.read_text()
+    except OSError as e:
+        raise AnalystsError(f"cannot read --file: {e.strerror or e}") from None
+
+
 def _read_json(args, stdin):
-    if getattr(args, "file", None):
-        path = Path(args.file).expanduser().resolve()      # symlinks resolved: a link inside the folder that points outside is refused too
-        try:
-            path.relative_to(Path.cwd().resolve())
-        except ValueError:
-            raise AnalystsError("--file must be inside the current working directory (use stdin for anything else)") from None
-        raw = path.read_text()
-    else:
-        raw = stdin.read()
+    raw = _read_cwd_file(args.file) if getattr(args, "file", None) else stdin.read()
     try:
         return json.loads(raw)
     except ValueError:
@@ -235,7 +239,7 @@ def _dispatch(args, store, stdin, out):
         return 0
     if cmd == "report":
         if sub == "save":
-            _emit(out, store.save_report(kind=args.kind, title=args.title, body=stdin.read(), author=who))
+            _emit(out, store.save_report(kind=args.kind, title=args.title, body=_read_cwd_file(args.file) if args.file else stdin.read(), author=who))
         elif sub == "show":
             r = store.get_report(args.id)
             r["body"] = {"llm_authored": True, "text": r["body"]}
@@ -563,6 +567,7 @@ def build_parser():
     sv = rp.add_parser("save", help="body on stdin")
     sv.add_argument("--kind", required=True)
     sv.add_argument("--title", required=True)
+    sv.add_argument("--file", help="read the body from this file (inside the current directory) instead of stdin")
     rp.add_parser("list")
     rp.add_parser("show").add_argument("id", type=int)
 

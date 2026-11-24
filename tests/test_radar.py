@@ -24,6 +24,12 @@ CFG = {
 N = 12
 
 
+@pytest.fixture(autouse=True)
+def _span_default_one(monkeypatch):
+    """The small fixtures here span a few dozen sessions; the code default K=10 is exercised by the span tests at the end (they set it back)."""
+    monkeypatch.setattr(radar, "DEFAULT_MIN_SPAN_MULTIPLE", 1)
+
+
 def series_basic():
     return {"SPY": bars([100.0] * N), "AAA": bars([100.0 + t for t in range(N)]), "BBB": bars([100.0] * N), "CCC": bars([200.0 - t for t in range(N)]),
             "X1": bars([10.0 + t for t in range(N)]), "X2": bars([20.0 - t for t in range(N)]), "_VIX": bars([20.0 + t for t in range(N)])}
@@ -478,7 +484,7 @@ def test_bootstrap_with_fewer_than_two_observations_is_none_and_never_above_zero
     sb = radar.scoreboard(store.db, radar.validate_profile(cfg(min_sample_n=1)), p, long_series())
     assert sb["horizons"]["2"]["n"] == 1 and sb["horizons"]["2"]["difference_top_minus_all"]["interval"] is None
     assert sb["edge_line"] == "no demonstrated edge yet"
-    assert "horizon 2: interval for top-minus-all is None, not above zero" in sb["edge_reasons"]
+    assert any(r.startswith("horizon 2: insufficient independent windows") for r in sb["edge_reasons"])
 
 
 # ---- finding 5 and nits 9, 10, 8 --------------------------------------------------------------------------------------------
@@ -805,3 +811,74 @@ def test_a_partial_cli_run_is_recorded_as_incomplete_with_its_unavailable_list(r
     again = json.loads(rc("run", "--as-of", "2026-03-20")[1])
     assert again["logged"] == {"inserted": 0, "existing": 2, "complete": False, "ignored": True}
     assert any("already logged" in c for c in again["caveats"])
+
+
+# ---- audit 2026-11-24: span gate for the overlapping-window bootstrap, labels, caveats -------------------------------------------
+ADOPTED_EXAMPLE_HASH = "2183e86e35c99edb82498b3b0714727515b1ff456580ba420fb371ccb182b05d"      # example v1 at HEAD before this change; the real adopted v2
+# (76293dee...) was checked by hand against the real config: unchanged
+
+
+def test_the_adopted_example_profile_hash_is_unchanged_by_the_span_default():
+    assert radar.profile_hash(radar.validate_profile(radar.example_profile())) == ADOPTED_EXAMPLE_HASH
+    assert "min_span_multiple" not in radar.validate_profile(radar.example_profile())
+    with_k = radar.validate_profile({**radar.example_profile(), "min_span_multiple": 5})
+    assert with_k["min_span_multiple"] == 5 and radar.profile_hash(with_k) != ADOPTED_EXAMPLE_HASH
+    with pytest.raises(AnalystsError):
+        radar.validate_profile({**radar.example_profile(), "min_span_multiple": 0})
+
+
+def _pos_obs(vals, step=1):
+    return [{"pos": i * step, "top": v, "all": 0.0, "ctl": 0.0} for i, v in enumerate(vals)]
+
+
+def test_degenerate_case_h60_n30_contiguous_reports_insufficient_windows_not_an_interval(monkeypatch):
+    monkeypatch.setattr(radar, "DEFAULT_MIN_SPAN_MULTIPLE", 10)
+    c = radar.validate_profile({**radar.example_profile(), "forward_horizons": [60], "min_sample_n": 30})
+    assert "min_span_multiple" not in c
+    blk, n, ci = radar._horizon_block(c, 60, _pos_obs([0.01] * 29 + [0.011]))
+    assert n == 30 and ci is None and blk["insufficient_span"] and blk["span_sessions"] == 30 and blk["min_span_sessions"] == 600
+    assert blk["difference_top_minus_all"]["interval"] is None and blk["top"]["interval"] is None
+    why = radar._edge_reason(c, 60, n, ci, blk)
+    assert "insufficient independent windows (span 30 sessions < 10 x h = 600; example default 10, not a recommendation)" in why
+    # the same sample under the person's own K that it satisfies gets an interval
+    c1 = radar.validate_profile({**radar.example_profile(), "forward_horizons": [60], "min_sample_n": 30, "min_span_multiple": 1})
+    blk1, _, ci1 = radar._horizon_block(c1, 60, _pos_obs([0.01] * 29 + [0.011], step=3))
+    assert ci1 is not None and not blk1["insufficient_span"] and not blk1["min_span_multiple_is_default"]
+
+
+def test_zero_edge_simulation_ungated_gives_false_edges_and_the_default_withholds_them(monkeypatch):
+    import random
+    c = radar.validate_profile({**radar.example_profile(), "forward_horizons": [20], "min_sample_n": 30, "n_boot": 200, "ci_level": 0.9})
+    h, sims = 20, 40
+
+    def false_edges(n, k):
+        cc = {**c, "min_span_multiple": k}
+        hits = 0
+        for s in range(sims):
+            rng = random.Random(s)
+            v = [rng.gauss(0, 0.01) for _ in range(n + h)]               # zero-edge daily noise; h-session sums overlap like real forward windows
+            fwd = [sum(v[i:i + h]) for i in range(n)]
+            blk, nn, ci = radar._horizon_block(cc, h, _pos_obs(fwd))
+            hits += radar._edge_reason(cc, h, nn, ci, blk) is None
+        return hits / sims
+    ungated = false_edges(30, 1)                                          # the old behaviour: measured about 45% with 150 sims
+    assert ungated > 0.25
+    assert false_edges(30, 10) == 0.0                                     # K=10 (the default): span 30 < 200 sessions, no interval, no edge
+    assert false_edges(400, 10) < ungated                                 # a long span computes an interval and the rate falls (still above nominal: see docs/radar_notes.md)
+
+
+def test_scoreboard_and_digest_say_insufficient_windows_and_carry_the_new_caveats(store, clock, monkeypatch):
+    monkeypatch.setattr(radar, "DEFAULT_MIN_SPAN_MULTIPLE", 10)
+    c = cfg()
+    p = logged(store, clock, range(2, 20), cfg_=c)
+    sb = radar.scoreboard(store.db, radar.validate_profile(c), p, long_series())
+    assert sb["edge_line"] == "no demonstrated edge yet" and sb["horizons"]["2"]["insufficient_span"]
+    assert "example default 10, not a recommendation" in sb["span_rule"]
+    assert any("optimistic by about one session" in x for x in sb["caveats"])
+    shown = {"profile": {"name": "t", "version": 1, "hash": p["hash"], "note": ""}, "as_of": "2024-01-02", "logged_at": "x", "table": [
+        {"rank": 1, "symbol": "AAA", "rs_short": 0.1, "rs_long": 0.1, "dist_fast": 0.1, "dist_slow": 0.1, "breadth": {"share": 0.5, "above": 1, "counted": 2}, "rank_change": None}],
+        "looks": {"runs": 7, "as_of_dates": 3}}
+    txt = radar.digest_text(shown, sb)
+    assert "own-names above 50d (n)" in txt and "NOT constituent breadth" in txt and "not comparable across sectors" in txt
+    assert "insufficient independent windows: span" in txt and "optimistic by about one session" in txt
+    assert "7 invocations of `radar run` (duplicates of an as_of date are ignored" in txt and "3 distinct as_of dates" in txt

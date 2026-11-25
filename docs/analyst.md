@@ -441,8 +441,37 @@ The person's requirement: the Operator (a Claude Code session in the Operator wo
 
 | Command (operator profile) | What it does |
 |---|---|
-| `idea request [TEXT] [--subject S]` | Publishes the message; ref `ask-<UTC>-<hex>`. Sends nothing when the waker would skip it (`blocked`: `no_rule`, `paused`, a limit). While a request is in progress it returns that ref (`already_in_progress`). `person_command` carries the command only the person runs (start the waker, add the rule) |
-| `idea show REF` | `queued`, `analysing`, `retrying`, `with_counsel`, `done`, `skipped`, `abandoned`, `no_rule`; the theses and reports the wake produced, money-free |
+| `idea request [TEXT] [--subject S]` | Publishes the message; ref `ask-<UTC>-<hex>`. Sends nothing when the waker would skip it (`blocked`: `no_rule`, `rule_shadowed`, `no_publish_token`, `hub_unreadable`, `counsel_not_ready:...`, `paused`, a limit). While a request is in progress it returns that ref (`already_in_progress`). `person_command` carries the command only the person runs (start the waker, add the rule) |
+| `idea show REF` | `queued`, `analysing`, `retrying`, `with_counsel`, `done`, `skipped`, `abandoned`, `no_rule`, `lost`, `hub_unreadable` (and `counsel_stalled` for an idea); the theses and reports the wake produced, money-free |
 | `idea wait REF [--timeout S] [--every S]` | Polls `show` until finished, no waker is running, or the timeout (0 to 590 s). Works for `idea-` refs too |
 
-Rules. The wake rule is the person's (nothing is shipped): `waker rules add --topic ideas_request --profile analyst --template idea_search`. A request ignores `debounce_seconds` (it is on demand, like `waker scan`); every limit, the cost cap, the pause and the audit apply. Theses are `origin: analyst` (never recorded as the person's ideas); candidates waiting in the radar queue are reviewed in the same wake. A request's results are what was written between its first launch and its wake's end. The Operator still cannot run or configure the waker, write a thesis or reach Counsel. The Operator's settings allow `idea request` and `idea wait` without a prompt (the person's decision: ask right away).
+Added 2026-11-25 after an independent review (`tests/test_review_any_ideas.py`):
+- `idea request|submit` need `secrets/eventhub-manual.token` (EventHub `publish`, source `manual`); when it is missing the answer names the file and the command.
+- A request the waker passed over (skipped backlog, no matching rule, taken by an earlier rule, or an older one left behind a handled later one) shows `lost` and no longer blocks new requests. The pre-check uses the same first-match rule choice as the waker.
+- An event that already has a final audit row for its template (`woke`, `skipped`, `abandoned`) is not launched again when the hub replays it. Rows older than the event are ignored (hub ids restart after a wipe).
+- Stopping a launcher (waker stop or its timeout) sends SIGTERM to its group, then SIGKILL after 8 s; `with_timeout.py` passes the stop on to the model it started in its own session. The installed copy in `<home>/bin` must be updated for this.
+
+Also fixed from that review (2026-11-25):
+- A request's results are what was written while one of its own attempts ran, failed ones included. When a wake is given up (retries used up, or a limit after a failed attempt) its drafts are still sent to Counsel.
+- A request is refused (`counsel_not_ready:...`) when Counsel is not configured, and carries a `warning` when the limits leave room for only one wake. A stalled round carries `person_command` (`waker counsel requeue ID`).
+- A person's idea whose wake is over but whose Counsel round cannot happen ends as `counsel_stalled`.
+- A hub whose read token is unreadable or refused gives `hub_unreadable`: not finished, not polled again, and no request is sent.
+- The Operator passes the person's words in single quotes.
+- After a second review: a request passed over after an unfinished attempt is `lost` too; after a restart the waker takes failures and the first launch from the audit (the retry budget holds, earlier drafts are still sent, also when a wake ends `no_candidates` or `lens_unreadable`; a failed revision wake is not covered); a waker told to stop starts nothing more. Only theses created during one of the wake's own attempts are sent to Counsel (never a hand draft or another wake's).
+
+Kept as the person decided: free request text is published without a permission prompt. Not changed: a failed search is still retried up to 5 times, each a paid search; a request queued while the waker was down still wakes later.
+
+Rules. The wake rule is the person's (nothing is shipped): `waker rules add --topic ideas_request --profile analyst --template idea_search`. A request ignores `debounce_seconds` (it is on demand, like `waker scan`); every limit, the cost cap, the pause and the audit apply. Theses are `origin: analyst` (never recorded as the person's ideas); candidates waiting in the radar queue are reviewed in the same wake. A request's results are what was written while one of its attempts ran. The Operator still cannot run or configure the waker, write a thesis or reach Counsel. The Operator's settings allow `idea request` and `idea wait` without a prompt (the person's decision: ask right away).
+
+## 23. Analyst calls (`analysts calls add|list`, built 2026-11-25)
+
+A point-in-time log of rating changes, catalyst watches and tactical-list changes, entered by hand (design and the pre-registered hypotheses:
+`~/agentic_trading/design_docs/radar_sources_integration.md` and `radar_sources_preregistration.md`). Table `analyst_calls`, append-only; a correction is a new row (it keeps `retro`; a live row cannot be corrected into a retro one).
+`first_seen_at` is when the person saw the call, `ingest_time` when it was stored; `--as-of` reads only what had been stored by then; `--retro` rows are excluded
+unless asked for. Capture only: nothing scores a call, queues a candidate, wakes anyone, files with the Registrar or is shown to an agent (the order the person
+chose: context for the Analyst first, candidates only after a scoreboard has 30 scored calls; none of that is built). The person's command group.
+
+    analysts calls add --type catalyst_watch --action open --direction positive --symbol AMZN --firm Citi \
+        --horizon-days 90 --catalyst "Q4 earnings" --source "Seeking Alpha" --text "the headline as seen"
+    analysts calls list --symbol AMZN
+

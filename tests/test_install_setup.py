@@ -240,23 +240,24 @@ def test_setup_prints_the_politics_and_token_commands(ready, senv, tmp_path):
                  "max_counsel_rounds", "waker rules add", "waker launcher set --", "waker lens set", "NOTHING WAKES",
                  f"eventhub tokens create waker --scopes read,ack --file {home}/secrets/waker.token",
                  f"eventhub tokens create analysts --scopes read --file {home}/secrets/eventhub.token",
+                 f"eventhub tokens create eventhub-manual --scopes publish --source manual --file {home}/secrets/eventhub-manual.token",
                  f"datafeeder tokens create analysts --file {home}/secrets/datafeeder.token",
                  f"newsfeeder tokens create analysts --file {home}/secrets/newsfeeder.token",
                  f"--home {home} --instance paper waker run --token-file {home}/secrets/waker.token", "waker scan"):
         assert part in out, part
-    assert out.count("[missing]") == 4
+    assert out.count("[missing]") == 5
     assert not (home / "secrets" / "waker.token").exists()             # printed, never created
 
 
 def test_setup_never_reads_prints_or_overwrites_a_token_file(ready, senv, tmp_path):
     home = tmp_path / "h"
     (home / "secrets").mkdir(parents=True)
-    for n in ("waker", "eventhub", "datafeeder", "newsfeeder"):
+    for n in ("waker", "eventhub", "datafeeder", "newsfeeder", "eventhub-manual"):
         (home / "secrets" / f"{n}.token").write_text(TOKEN + n)
         (home / "secrets" / f"{n}.token").chmod(0o600)
     r = cli(ready, senv, home, "--non-interactive", "--register-mcp")
     assert r.returncode == 0 and TOKEN not in r.stdout + r.stderr
-    assert r.stdout.count("[present]") == 4 and "[missing]" not in r.stdout
+    assert r.stdout.count("[present]") == 5 and "[missing]" not in r.stdout
     assert (home / "secrets" / "waker.token").read_text() == TOKEN + "waker"
     assert mode(home / "secrets" / "waker.token") == 0o600
 

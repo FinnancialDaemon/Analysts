@@ -19,7 +19,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from analysts import candidates, thesis
+from analysts import calls, candidates, thesis
 from analysts.errors import StoreError, ThesisError
 from analysts.waker_store import WAKER_APPEND_ONLY, WAKER_SCHEMA, WakerStoreMixin, migrate_waker
 
@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEX
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings_history (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, name TEXT NOT NULL, before TEXT, after TEXT NOT NULL, actor TEXT NOT NULL);
 """
-APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history")
+APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + calls.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history")
 # Settings are the person's politics: no default is adopted. name -> (minimum, what an unset value means)
 SETTINGS = {
     "max_counsel_rounds": (1, "unset: after a dispute the Analyst cannot revise or ask again; it can only shelve or withdraw (the user chose 2)"),
@@ -124,6 +124,7 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
             self.db.executescript(SCHEMA)
             self.db.executescript(WAKER_SCHEMA)
             self.db.executescript(candidates.CANDIDATE_SCHEMA)
+            self.db.executescript(calls.SCHEMA)
             candidates.migrate(self.db)
             migrate_waker(self.db)
             self.db.executescript(_guard_triggers())

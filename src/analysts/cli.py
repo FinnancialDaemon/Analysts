@@ -7,6 +7,7 @@
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set|capital|capital-clear, waker, radar, filing (never allow-listed for an agent); thesis card, idea card (read-only; money only for the person)
     idea     : idea submit|request|show|wait|list|card   (the person's ideas, and their "any ideas?" requests, to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
+    calls    : calls add|list                                                                          (the person's log of analyst calls; capture only, no wake profile)
     candidate: candidate list|show (analyst, operator, person), review (analyst, person), expire-due (person)  (the radar's idea queue; only code vets)
     radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
@@ -24,7 +25,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import calc, candidates, idea, levels, radar, study, thesis
+from analysts import calc, calls, candidates, idea, levels, radar, study, thesis
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -134,6 +135,8 @@ def run(args, instance, clock, stdin, out, err):
             return radar.run(args, instance, clock, stdin, out, err)
         store = AnalystStore(instance.db_path, clock)
         try:
+            if args.cmd == "calls":
+                return calls.run(args, store.db, clock, out)
             if args.cmd == "waker":
                 return _waker(args, instance, store, clock, out, err)
             return _dispatch(args, store, stdin, out)
@@ -679,6 +682,8 @@ def build_parser():
     rp2.add_parser("use", help="adopt an existing version").add_argument("version")
     rp2.add_parser("show").add_argument("--version", default=None)
     rp2.add_parser("list")
+
+    calls.add_parser(sub)
 
     m = sub.add_parser("mcp", help="read-only MCP tool server on stdio (needs the [mcp] extra)")
     for name in SERVICE_PORTS:

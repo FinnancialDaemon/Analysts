@@ -115,6 +115,7 @@ echo "  $H/secrets/datafeeder.token  [$(tok "$H/secrets/datafeeder.token")]  rea
 echo "  $H/secrets/newsfeeder.token  [$(tok "$H/secrets/newsfeeder.token")]  read by 'analysts mcp'   -> newsfeeder tokens create analysts --file $H/secrets/newsfeeder.token"
 echo "  $H/secrets/eventhub.token    [$(tok "$H/secrets/eventhub.token")]  read by 'analysts mcp' (scope read) -> eventhub tokens create analysts --scopes read --file $H/secrets/eventhub.token"
 echo "  $H/secrets/waker.token       [$(tok "$H/secrets/waker.token")]  read by 'analysts waker run --token-file' (scopes read,ack) -> eventhub tokens create waker --scopes read,ack --file $H/secrets/waker.token"
+echo "  $H/secrets/eventhub-manual.token  [$(tok "$H/secrets/eventhub-manual.token")]  read by 'analysts idea submit|request' (publish, source manual) -> eventhub tokens create eventhub-manual --scopes publish --source manual --file $H/secrets/eventhub-manual.token"
 echo "  (run each service's command with that service's own --home/--instance/--port if you changed them; tokens last 30 days by default, 90 at most: renew with 'tokens rotate')"
 echo
 echo "== your politics: nothing is set, so NOTHING WAKES (examples, not recommendations)"

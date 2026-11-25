@@ -14,7 +14,7 @@ import signal
 import subprocess
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from analysts import candidates as cand_mod, thesis
@@ -27,6 +27,7 @@ TIME_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|[+-]\d\d:\d
 MAX_PROMPT_EVENTS = 50           # events listed in a prompt; the rest are named by count and fetched through the MCP tools
 SECRET_NAME_PARTS = ("TOKEN", "DSN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 LAUNCH_TIMEOUT_S = 1800          # mechanism, not politics: a launcher that runs longer is killed (its process group) and counts as failed
+TERM_GRACE_S = 8                 # from SIGTERM to SIGKILL when a launcher is stopped; longer than with_timeout.py's own 5 s
 RETRY_BASE_S, RETRY_MAX_S, MAX_ATTEMPTS = 30, 3600, 5
 HASH_RE = re.compile(r"^[0-9a-f]{64}\Z")
 LIMIT_SETTINGS = ("debounce_seconds", "max_wakes_per_hour", "max_wakes_per_day", "wake_cost_cents", "max_daily_cost_usd")
@@ -42,6 +43,19 @@ def match_rule(rules, event):
         if all(have[k] == v for k, v in m.items()):
             return rule
     return None
+
+
+FINAL_DECISIONS = ("woke", "skipped", "abandoned")        # an event with one of these (same template) is done: never launched again
+CLOCK_SLACK = timedelta(seconds=60)
+
+
+def about_event(row, event):
+    """Is this audit row about THIS event? Hub ids restart when the hub is wiped, so a row written before the event was stored belongs to an older
+    event with the same id. Without a readable time the id alone decides."""
+    try:
+        return datetime.fromisoformat(row["at"].replace("Z", "+00:00")) >= datetime.fromisoformat(event["ingest_time"].replace("Z", "+00:00")) - CLOCK_SLACK
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return True
 
 
 # ---- the prompt -------------------------------------------------------------------------------------------------------
@@ -208,6 +222,21 @@ def build_prompt(template, events, lens, now, scan=False, round_=None, revision=
 
 
 # ---- the launcher -----------------------------------------------------------------------------------------------------
+def end_group(proc, grace=TERM_GRACE_S):
+    """SIGTERM first, so a wrapper that started the model in its own session (deploy/launchers/with_timeout.py) can stop it; SIGKILL after `grace`."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        end = time.monotonic() + grace
+        while time.monotonic() < end:
+            proc.poll()                                  # reap the leader, or its zombie keeps the group alive
+            os.killpg(proc.pid, 0)
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass                                             # the group is gone
+    proc.wait()
+
+
 def run_launcher(argv, prompt, *, wake_id, profile, stop=None, timeout=LAUNCH_TIMEOUT_S):
     """Run the person's launcher without a shell: the prompt on stdin, nothing from it kept. Returns (exit_code, reason); exit_code None = did not run.
     Environment variables whose name contains TOKEN, DSN, SECRET, PASSWORD, PASSWD or CREDENTIAL are removed; any API key or credential the launcher
@@ -238,11 +267,7 @@ def run_launcher(argv, prompt, *, wake_id, profile, stop=None, timeout=LAUNCH_TI
             pass
         reason = "interrupted" if stop is not None and stop.is_set() else "timeout" if time.monotonic() > deadline else ""
         if reason:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            proc.wait()
+            end_group(proc)
             try:
                 proc.stdin.close()                       # frees a writer blocked on a full pipe
             except (OSError, ValueError):
@@ -264,6 +289,7 @@ class Group:
         self.round = round_                 # (thesis_id, version, content_hash) for a Counsel round
         self.events, self.rule_ids = [], set()
         self.attempts = 0
+        self.first_launch = None            # time of the first launch ever made for it, also before a restart
         self.due_at = None
         self.scan_day = None
 
@@ -296,6 +322,8 @@ class Engine:
         if rule is None:
             self.ignored.append(eid)
             return True
+        if self._done(event, rule["template"]):
+            return True                                   # replayed after a restart (an earlier event was still pending): do not pay for it twice
         key = (rule["profile"], rule["template"])
         g = self.groups.get(key)
         if g is None:
@@ -305,7 +333,24 @@ class Engine:
             g.due_at = g.first_at + timedelta(seconds=debounce if debounce is not None else 0)
         g.events.append(event)
         g.rule_ids.add(rule["id"])
+        eid = int(event["id"])
+        self._restore(g, [r for r in self.store.audit_rows(limit=100000)
+                          if r["template"] == g.template and eid in r["event_ids"] and about_event(r, event)])
         return True
+
+    @staticmethod
+    def _restore(g, rows):
+        """What the audit already says about this wake (a restart forgets it): failures count against the retry budget, and the first launch
+        marks from when its drafts are this wake's."""
+        g.attempts = max(g.attempts, sum(1 for r in rows if r["decision"] == "failed" and r["reason"] != "interrupted"))
+        launched = [r["at"] for r in rows if r["decision"] == "launch"]
+        if launched:
+            g.first_launch = min([*launched, *filter(None, [g.first_launch])])
+
+    def _done(self, event, template):
+        eid = int(event["id"])
+        return any(r["decision"] in FINAL_DECISIONS and r["template"] == template and eid in r["event_ids"] and about_event(r, event)
+                   for r in self.store.audit_rows(limit=100000))
 
     def reset_position(self):
         """The hub was wiped (ids restart): forget what was seen so the new events are not taken for duplicates."""
@@ -322,7 +367,7 @@ class Engine:
                 g = self.groups[key] = Group("analyst", "daily_scan", self.clock.now(), scan_id=sid)
                 g.scan_day = day
                 g.due_at = g.first_at
-                g.attempts = self.store.failed_attempts(sid)
+                self._restore(g, [r for r in self.store.audit_rows(limit=100000) if r["scan_id"] == sid])
 
     def pull_candidate_wakes(self):
         """`waker candidates` requests become wakes of profile `analyst` (template `candidate_review`), under the same limits as every wake."""
@@ -335,7 +380,7 @@ class Engine:
             if key not in self.groups:
                 g = self.groups[key] = Group("analyst", "candidate_review", self.clock.now(), cwake_id=cid)
                 g.due_at = g.first_at
-                g.attempts = self.store.failed_candidate_attempts(cid)
+                self._restore(g, [r for r in self.store.audit_rows(limit=100000) if r["cwake_id"] == cid])
 
     def pull_rounds(self):
         """Frozen versions waiting for Counsel become wakes of profile `counsel`: from `analysts.db`, not from a hub event. Nothing is pulled until the
@@ -379,6 +424,8 @@ class Engine:
         self.pull_revisions()
         now = self.clock.now()
         for key in [k for k, g in self.groups.items() if g.due_at <= now]:
+            if self.stop is not None and self.stop.is_set():
+                break                                        # told to stop: start nothing more (it stays pending, unacked)
             self._handle(key, self.groups[key])
         self.flush_ignored()
 
@@ -433,16 +480,18 @@ class Engine:
             except StoreError as err:
                 self.store.audit("counsel_refused", str(err)[:200], profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, thesis_id=tid)
 
-    def _counsel_for_drafts(self, g, started):
-        """After a successful event_digest, daily_scan, candidate_review or idea_search wake: every thesis still a `draft`, created at or after the group's start, with origin analyst
+    def _counsel_for_drafts(self, g, spans):
+        """At the end of an event_digest, daily_scan, candidate_review or idea_search wake: every thesis still a `draft`, created during one of the wake's attempts, with origin analyst
         and no idea trigger (user ideas have their own path), is sent to Counsel as actor `waker`, audited `<template>_auto`; a refusal is audited, never raised.
         An unsent draft is never tracked or graded, so the waker does not rely on the Analyst remembering."""
         ids = [e["id"] for e in g.events]
         kw = dict(profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, scan_id=g.scan_id, cwake_id=g.cwake_id)
         try:
             drafts = []
-            for r in self.store.db.execute("SELECT t.id, v.content FROM theses t JOIN versions v ON v.thesis_id=t.id AND v.version=1 "
-                                           "WHERE t.created_at>=? ORDER BY t.id", (started,)):
+            for r in self.store.db.execute("SELECT t.id, t.created_at, v.content FROM theses t JOIN versions v ON v.thesis_id=t.id AND v.version=1 "
+                                           "ORDER BY t.id"):
+                if not any(start <= r["created_at"] <= end for start, end in spans):
+                    continue
                 c = json.loads(r["content"])
                 trig = c.get("trigger")
                 if c.get("origin") == "analyst" and not (isinstance(trig, dict) and trig.get("kind") == "idea") and self.store._state(r["id"]) == "draft":
@@ -456,6 +505,42 @@ class Engine:
                 self.store.audit("counsel_requested", f"{g.template}_auto", thesis_id=tid, version=s["version"], **kw)
             except StoreError as err:
                 self.store.audit("counsel_refused", str(err)[:200], thesis_id=tid, **kw)
+
+    def _attempt_spans(self, g):
+        """(from, to) of every attempt ever launched for this wake, from the audit. Only a thesis created inside one of them is this wake's:
+        never one the person or another wake drafted between retries or while the waker was off. An attempt with no closing row (a crash) is
+        bounded by the launcher timeout."""
+        def ours(r):
+            if r["template"] != g.template or r["profile"] != g.profile:
+                return False
+            if g.scan_id is not None or g.cwake_id is not None:
+                return r["scan_id"] == g.scan_id and r["cwake_id"] == g.cwake_id
+            return any(e["id"] in r["event_ids"] and about_event(r, e) for e in g.events)
+
+        def limit(start):
+            return thesis.iso(thesis.parse_time(start) + timedelta(seconds=LAUNCH_TIMEOUT_S))
+        spans, start = [], None
+        for r in self.store.audit_rows(limit=100000):
+            if not ours(r) or r["decision"] not in ("launch", "failed", *FINAL_DECISIONS):
+                continue
+            if start is not None:
+                spans.append((start, min(thesis.iso(thesis.parse_time(r["at"])), limit(start))))
+                start = None
+            if r["decision"] == "launch":
+                start = thesis.iso(thesis.parse_time(r["at"]))
+        if start is not None:
+            spans.append((start, min(thesis.iso(self.clock.now()), limit(start))))
+        return spans
+
+    def _send_drafts(self, g):
+        """Counsel for the Analyst's drafts at the end of a wake that ran: after success, and when it is given up after failed attempts."""
+        if g.profile != "analyst" or not (g.attempts or g.first_launch):
+            return
+        started = min([thesis.iso(g.first_at), *filter(None, [g.first_launch])])
+        if g.template == "user_idea":
+            self._counsel_for_ideas(g, started)
+        if g.template in ("event_digest", "daily_scan", "candidate_review", "idea_search"):
+            self._counsel_for_drafts(g, self._attempt_spans(g))
 
     def _counsel_for_revision(self, g):
         """After a successful revision wake: if the Analyst revised but forgot `thesis request-counsel` (state `revising`, latest version without a verdict),
@@ -492,13 +577,16 @@ class Engine:
         if g.template in ("candidate_review", "idea_search") or g.scan_id is not None:
             waiting = self.store.candidates(waiting=True)
         if g.template == "candidate_review" and not waiting:
+            self._send_drafts(g)                           # a failed attempt may have linked a draft to the last candidate
             return self._finish(key, g, "skipped", "no_candidates")        # reviewed, expired or dropped while the wake waited
         reason = self._skip_reason(g)
         if reason:
+            self._send_drafts(g)                          # an earlier failed attempt may have left drafts
             return self._finish(key, g, "skipped", reason)
         try:
             lens = read_lens(self.store.get_config("lens_file"))
         except (OSError, ValueError, UnicodeError):
+            self._send_drafts(g)
             return self._finish(key, g, "skipped", "lens_unreadable")
         cost = self.store.get_setting("wake_cost_cents")
         prompt = build_prompt(g.template, g.events, lens, self.clock.now(), scan=g.scan_id is not None, round_=g.round, revision=g.revision, scan_day=g.scan_day, candidates=waiting)
@@ -512,10 +600,7 @@ class Engine:
                 self.store.audit("info", f"candidates_not_marked:{type(err).__name__}", profile=g.profile, template=g.template, cwake_id=g.cwake_id)
         code, why = self._launch(self.store.get_config(f"launcher.{g.profile}"), prompt, wake_id=wake_id, profile=g.profile, stop=self.stop)
         if code == 0:
-            if g.template == "user_idea" and g.profile == "analyst":
-                self._counsel_for_ideas(g, thesis.iso(g.first_at))
-            if g.template in ("event_digest", "daily_scan", "candidate_review", "idea_search") and g.profile == "analyst":
-                self._counsel_for_drafts(g, thesis.iso(g.first_at))
+            self._send_drafts(g)
             if g.template == "revise_disputed":
                 self._counsel_for_revision(g)
             return self._finish(key, g, "woke", "launcher_ok", exit_code=0)
@@ -526,6 +611,7 @@ class Engine:
             g.due_at = self.clock.now() + timedelta(seconds=self.retry_max)
             return
         if g.attempts >= self.max_attempts:
+            self._send_drafts(g)                          # a thesis saved before the failure is still judged and tracked
             return self._finish(key, g, "abandoned", f"retries_used_up:{detail}", exit_code=code)
         delay = min(self.retry_base * 2 ** (g.attempts - 1), self.retry_max)
         self.store.audit("failed", f"{detail};retry_in_{delay}s", profile=g.profile, template=g.template, rule_ids=g.rule_ids,

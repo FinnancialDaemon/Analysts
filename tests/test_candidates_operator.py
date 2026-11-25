@@ -179,14 +179,14 @@ def test_the_skill_handles_any_ideas():
     assert "analysts operator ideas --json" in SKILL
     for phrase in ("any ideas", "hoy traigo", "No lo recomendamos",
                    "thesis card ID --no-money", "never invent",
-                   "cannot trigger", "still queued"):
+                   "analysts idea request", "analysts idea wait"):
         assert phrase.lower() in SKILL.lower(), phrase
     flow = SKILL.split("## Flow A")[1].split("1. Get the live")[0]
     assert "operator ideas" in flow
 
 
 def test_the_skill_never_offers_money_before_go():
-    section = SKILL.split("## Ideas the Analyst vetted")[1].split("\n## ")[0]
+    section = SKILL.split("## Ideas: ")[1].split("\n## ")[0]
     assert "operator plan" not in section.replace("never", "")
     assert "--no-money" in section
 

@@ -6,7 +6,7 @@
                                                                                          the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set|capital|capital-clear, waker, radar, filing (never allow-listed for an agent); thesis card, idea card (read-only; money only for the person)
-    idea     : idea submit|show|list|card   (the person's ideas to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
+    idea     : idea submit|request|show|wait|list|card   (the person's ideas, and their "any ideas?" requests, to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
     candidate: candidate list|show (analyst, operator, person), review (analyst, person), expire-due (person)  (the radar's idea queue; only code vets)
     radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
@@ -42,7 +42,7 @@ PROFILE_GROUPS = {
                 "levels": None, "calc": set(calc.SUBCOMMANDS), "mcp": None, "candidate": {"list", "show", "review"}},
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
     # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
-    "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "show", "list", "card"},
+    "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "request", "show", "wait", "list", "card"},
                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
@@ -471,7 +471,14 @@ def build_parser():
     isub.add_argument("--file", default=None, help="read the idea from a file (saved as a note, up to 20000 characters)")
     isub.add_argument("--subject", default=None, help="a ticker or short label")
     isub.add_argument("--token-file", default=None, help="publish-scope token (default: <home>/secrets/eventhub-manual.token)")
-    ia.add_parser("show", help="status, linked theses and Counsel verdicts of one idea").add_argument("ref")
+    irq = ia.add_parser("request", help="ask the Analyst for fresh ideas (\"any ideas?\"); prints the request ID")
+    irq.add_argument("text", nargs="?", default=None, help="your words, if they narrow the search (at most 512 characters)")
+    irq.add_argument("--subject", default=None, help="a ticker or short label")
+    ia.add_parser("show", help="status, linked theses and Counsel verdicts of one idea or request").add_argument("ref")
+    iw = ia.add_parser("wait", help="wait until an idea or request is finished, nothing can happen, or the timeout")
+    iw.add_argument("ref")
+    iw.add_argument("--timeout", type=int, default=100, help="seconds to wait (0 to 590, default 100)")
+    iw.add_argument("--every", type=int, default=5, help="seconds between checks (1 to 60, default 5)")
     ia.add_parser("list", help="ideas known locally").add_argument("--limit", type=int, default=50)
     ic = ia.add_parser("card", help="plain-text card (Spanish) of the idea's latest thesis: verdict, plan, risk/reward, earnings, Counsel")
     ic.add_argument("ref")

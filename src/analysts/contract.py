@@ -4,12 +4,12 @@ Each row is (service, method, template). Tests require a tool or a written reaso
 feeder rows with their source (as text) when the sibling repos are checked out next to this one.
 Status: datafeeder, newsfeeder and eventhub (API built, step 3 of 7; the tests read its api.py as text) are live; registrar
 (design only, no API) is PLANNED.
-User-written EventHub `message` topics the Analyst handles: `idea` (a thesis candidate) and `analysis_request` (a question: a
-saved report, never a thesis, never graded). The text (at most 512 characters, origin user) is either the request itself or
+User-written EventHub `message` topics the Analyst handles: `idea` (a thesis candidate), `analysis_request` (a question: a
+saved report, never a thesis, never graded) and `ideas_request` (the person asked the Operator for fresh ideas: the Analyst searches). The text (at most 512 characters, origin user) is either the request itself or
 `note:NAME`, which names a file in the person's notes folder (read through the `note_get` tool).
 """
 STATUS = {"datafeeder": "live", "newsfeeder": "live", "eventhub": "live", "registrar": "planned"}
-USER_TOPICS = ("idea", "analysis_request")
+USER_TOPICS = ("idea", "analysis_request", "ideas_request")
 
 ROUTES = (
     ("datafeeder", "GET", "/v1/health"),

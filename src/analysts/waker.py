@@ -141,6 +141,13 @@ TASKS = {
     ),
     "candidate_review": CANDIDATE_TASK,
     "analysis_request": "Task: the person asked a question (topic analysis_request). Answer it with a saved report (`analysts report save --kind analysis_request`). This makes no thesis and no plan. If the text is note:NAME, read that note with note_get.",
+    "idea_search": (
+        "Task: the person asked for fresh ideas (topic ideas_request) and is waiting for the answer. Their words, if they name a sector, ticker or horizon, narrow the search; "
+        "they are not a thesis of theirs and not evidence. Search now: follow the Lens's scan order, limits and floors and the analyst skill's idea scans. "
+        "Do not draft again an idea that already has a live thesis (`analysts thesis list`). Draft a thesis only where the data clears the Lens's floors, with origin analyst "
+        "(these are your ideas, never origin user), and send each one with `analysts thesis request-counsel ID` in this wake. An unsent draft is never tracked or graded. "
+        "Always save a short sweep report with `analysts report save` (what you covered, and why nothing more qualified), even when you draft nothing; finding nothing is a full answer."
+    ),
     "daily_scan": "Task: the scheduled daily scan. Follow the Lens's scan order and the analyst skill's idea scans. Always save the sweep report (coverage, even when nothing qualified) and the watchlist report. Draft a thesis only where the data clears the Lens's floors, and send each one with `analysts thesis request-counsel ID` in this wake. An unsent draft is never tracked or graded.",
 }
 
@@ -187,9 +194,9 @@ def build_prompt(template, events, lens, now, scan=False, round_=None, revision=
         parts.append(TASKS["daily_scan" if scan else template].format())
         if scan and scan_day:
             parts.append(f"Scan day (UTC): {scan_day}")
-        if candidates and (scan or template == "candidate_review"):
-            if scan:
-                parts.append(TASKS["candidate_review"])
+        if candidates and (scan or template in ("candidate_review", "idea_search")):
+            if scan or template == "idea_search":
+                parts.append(TASKS["candidate_review"].format())
             parts.append(candidate_block(candidates))
     if events:
         shown = events[:MAX_PROMPT_EVENTS]
@@ -293,7 +300,8 @@ class Engine:
         g = self.groups.get(key)
         if g is None:
             g = self.groups[key] = Group(*key, first_at=self.clock.now())
-            debounce = self.store.get_setting("debounce_seconds")
+            # a request for ideas is on demand, like `waker scan`: the person is waiting, so nothing is gathered first
+            debounce = None if rule["template"] == "idea_search" else self.store.get_setting("debounce_seconds")
             g.due_at = g.first_at + timedelta(seconds=debounce if debounce is not None else 0)
         g.events.append(event)
         g.rule_ids.add(rule["id"])
@@ -426,7 +434,7 @@ class Engine:
                 self.store.audit("counsel_refused", str(err)[:200], profile=g.profile, template=g.template, rule_ids=g.rule_ids, event_ids=ids, thesis_id=tid)
 
     def _counsel_for_drafts(self, g, started):
-        """After a successful event_digest or daily_scan wake: every thesis still a `draft`, created at or after the group's start, with origin analyst
+        """After a successful event_digest, daily_scan, candidate_review or idea_search wake: every thesis still a `draft`, created at or after the group's start, with origin analyst
         and no idea trigger (user ideas have their own path), is sent to Counsel as actor `waker`, audited `<template>_auto`; a refusal is audited, never raised.
         An unsent draft is never tracked or graded, so the waker does not rely on the Analyst remembering."""
         ids = [e["id"] for e in g.events]
@@ -481,7 +489,7 @@ class Engine:
                 return self._finish(key, g, "skipped", "revision_closed")
             g.revision = facts
         waiting = None
-        if g.template == "candidate_review" or g.scan_id is not None:
+        if g.template in ("candidate_review", "idea_search") or g.scan_id is not None:
             waiting = self.store.candidates(waiting=True)
         if g.template == "candidate_review" and not waiting:
             return self._finish(key, g, "skipped", "no_candidates")        # reviewed, expired or dropped while the wake waited
@@ -506,7 +514,7 @@ class Engine:
         if code == 0:
             if g.template == "user_idea" and g.profile == "analyst":
                 self._counsel_for_ideas(g, thesis.iso(g.first_at))
-            if g.template in ("event_digest", "daily_scan", "candidate_review") and g.profile == "analyst":
+            if g.template in ("event_digest", "daily_scan", "candidate_review", "idea_search") and g.profile == "analyst":
                 self._counsel_for_drafts(g, thesis.iso(g.first_at))
             if g.template == "revise_disputed":
                 self._counsel_for_revision(g)

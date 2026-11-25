@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS waker_config (name TEXT PRIMARY KEY, value TEXT NOT N
 WAKER_APPEND_ONLY = ("wake_rules_log", "wake_audit", "scan_queue", "candidate_wakes")
 
 PROFILES = ("analyst",)            # hub rules wake the Analyst only; Counsel is woken by a submitted round (open_rounds), never by a hub event
-TEMPLATES = ("event_digest", "user_idea", "analysis_request")      # `daily_scan` is reserved for `waker scan`, `candidate_review` for `waker candidates`, `counsel_review` for a submitted round
+TEMPLATES = ("event_digest", "user_idea", "analysis_request", "idea_search")      # `daily_scan` is reserved for `waker scan`, `candidate_review` for `waker candidates`, `counsel_review` for a submitted round
 MATCH_FIELDS = ("kind", "source", "subject", "topic")
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,39}\Z")
 SUBJECT_RE = re.compile(r"^[A-Z0-9][A-Z0-9.^=-]{0,14}\Z")

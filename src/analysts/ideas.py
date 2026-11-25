@@ -4,8 +4,9 @@ Read-only, no model, no network, MONEY-FREE: radar facts, the Analyst's
 call, Counsel's verdict, R:R and percentages to stop and target, the base
 rate, earnings status and the time left. Nothing here sizes anything.
 Ideas whose Analyst call is `avoid` are listed apart ("No lo recomendamos"):
-they are shown, never hidden; the person decides. The Operator cannot make
-the Analyst run: the radar queue is worked by the Analyst on the waker.
+they are shown, never hidden; the person decides. This module only reads:
+the radar queue is worked by the Analyst on the waker (`idea request` asks
+for a wake).
 
 Plain text is Spanish (like the card); JSON keys and codes are English.
 """
@@ -83,8 +84,8 @@ def build(store, now):
         "text_trust": dict(TEXT_TRUST), "trust_note": desk.TRUST_NOTE,
         "generated_at": stamp,
         "note": ("Counsel vetted these as well formed; that is not a "
-                 "recommendation to trade. The Analyst runs on the waker: "
-                 "nothing here triggers analysis."),
+                 "recommendation to trade. This command only reads: to ask "
+                 "the Analyst for fresh ideas use `analysts idea request`."),
     }
     out["header"] = (f"{listed} ideas vetted and still valid ({today_n} "
                      f"today); {under} queued still under review; "
@@ -145,7 +146,8 @@ def render(out):
              f"todavía en revisión; {c['expired']} vencidas", ""]
     if not out["ideas"] and not out["no_lo_recomendamos"]:
         lines.append("Ninguna idea vetada por ahora. El Analista las "
-                     "revisa en su ciclo; esto no dispara análisis.")
+                     "revisa en su ciclo; para pedirle ideas nuevas: "
+                     "`analysts idea request`.")
     for i in out["ideas"]:
         lines += _lines(i) + [""]
     if out["no_lo_recomendamos"]:

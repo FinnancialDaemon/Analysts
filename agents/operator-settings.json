@@ -117,12 +117,7 @@
       "Edit(~/.analysts/**)",
       "Edit(~/.registrar/**)",
       "Edit(~/.findaemon/**)",
-      "Edit(~/.trading/**)",
-      "Write(//**/secrets/**)",
-      "Write(~/.analysts/**)",
-      "Write(~/.registrar/**)",
-      "Write(~/.findaemon/**)",
-      "Write(~/.trading/**)"
+      "Edit(~/.trading/**)"
     ]
   }
 }

@@ -83,3 +83,23 @@ def test_a_failing_radar_run_exits_non_zero_but_the_nightly_still_runs(tmp_path)
     assert r.returncode != 0
     assert "radar run FAILED (exit 3" in (home / ".analysts/logs/daily_after_close.log").read_text()
     assert (tmp_path / "nightly_ran").exists()
+
+
+@pytest.mark.parametrize("configured,base", [
+    (None, "http://127.0.0.1:8703"),
+    ("http://127.0.0.1:9999", "http://127.0.0.1:9999"),
+    ("http://127.0.0.1:9999/", "http://127.0.0.1:9999"),
+    ("http://127.0.0.1:9999/v1", "http://127.0.0.1:9999"),
+    ("http://127.0.0.1:9999/v1/", "http://127.0.0.1:9999"),
+])
+def test_nightly_gets_the_versioned_address_and_the_health_check_asks_it_once(tmp_path, configured, base):
+    # the Registrar reads DATAFEEDER_URL as the API base (it ends in /v1); launchers.env holds the address without it
+    env, home = _env(tmp_path)
+    _exe(tmp_path / "stubs" / "curl", f'echo "$@" >> "{tmp_path}/curl_args"\nexit 0\n')
+    _exe(home / "FinnancialDaemon/Registrar/scripts/nightly.sh", f'echo "$DATAFEEDER_URL" > "{tmp_path}/nightly_url"\n')
+    if configured:
+        with open(home / ".analysts/config/launchers.env", "a") as f:
+            f.write(f"DATAFEEDER_URL={configured}\n")
+    assert _run(env).returncode == 0
+    assert (tmp_path / "nightly_url").read_text().strip() == f"{base}/v1"
+    assert (tmp_path / "curl_args").read_text().split()[-1] == f"{base}/v1/health"

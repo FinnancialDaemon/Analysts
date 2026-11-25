@@ -37,7 +37,7 @@ variable of the same name wins over the file; the older `S7_ANALYSTS_BIN`,
 | `REGISTRAR_HOME` | Registrar data home | `$HOME/.registrar` |
 | `REGISTRAR_SRC` | Registrar checkout (finds `scripts/nightly.sh`) | none |
 | `BUNDLES_DIR` | Registrar bundles | `$REGISTRAR_HOME/bundles` |
-| `DATAFEEDER_URL` | DataFeeder base URL | `http://127.0.0.1:8703` |
+| `DATAFEEDER_URL` | DataFeeder base URL, with or without `/v1` for `daily_after_close.sh` (it hands the Registrar the `/v1` form) | `http://127.0.0.1:8703` |
 | `S7_MCP_CONFIG` | the Analyst's MCP config | `$ANALYSTS_HOME/claude-mcp.json` |
 | `S7_CLAUDE_BIN`, `S7_AGY_BIN` | the model CLIs | `command -v`, then `~/.local/bin`, else the bare name |
 | optional `PGHOST`, `PGPORT` | where PostgreSQL answers, for the readiness check of `daily_after_close.sh` (a PostgreSQL cluster of your own writes its socket folder and port here) | `localhost`, `5432` |

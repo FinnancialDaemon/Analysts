@@ -35,6 +35,7 @@ REQUEST_TOPIC = "ideas_request"
 REQUEST_TEMPLATE = "idea_search"
 # commands only the person runs; the answer carries them so the Operator can hand them over word for word
 START_COMMAND = "analysts waker start --token-file {token}"
+RESUME_COMMAND = "analysts waker resume"
 RULE_COMMAND = "analysts waker rules add --topic ideas_request --profile analyst --template idea_search"
 PUBLISH_TOKEN_COMMAND = "eventhub tokens create eventhub-manual --scopes publish --source manual --file {path}"
 DEFAULT_REQUEST = "any ideas?"
@@ -592,6 +593,9 @@ def request(instance, clock, args, out, err):
             data["person_command"] = RULE_COMMAND
         elif data.get("reason") == "rule_shadowed":
             data["person_command"] = "analysts waker rules list"
+        elif data.get("reason") == "paused":
+            start = START_COMMAND.format(token=instance.secrets_dir / "waker.token")
+            data["person_command"] = RESUME_COMMAND if data["waker_running"] else f"{RESUME_COMMAND} && {start}"
         elif "person_command" not in data and not data["waker_running"]:
             data["person_command"] = START_COMMAND.format(token=instance.secrets_dir / "waker.token")
         out.write(json.dumps(data, sort_keys=True) + "\n")

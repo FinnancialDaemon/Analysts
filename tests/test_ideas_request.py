@@ -323,3 +323,22 @@ def test_operator_texts_agree_on_the_current_rules(path):
     for word in ("no_rule", "rule_shadowed", "paused", "max_daily_cost_usd", "no_publish_token", "counsel_not_ready", "hub_unreadable",
                  "counsel_stalled", "lost", "warning", "person_command"):
         assert word in text, word
+
+
+# ---- found in the person's first test: "paused" came back with no command, so the Operator went searching for one -------------
+@pytest.mark.parametrize("running", [True, False])
+def test_a_paused_waker_answers_with_the_command_that_lifts_it(run, clock, hub, monkeypatch, running):
+    s = ready(run, clock)
+    s.set_config("paused", True)
+    s.close()
+    monkeypatch.setattr(idea, "_waker_running", lambda instance: running)
+    data = json.loads(run("idea", "request")[1])
+    assert data["reason"] == "paused" and not hub.posts
+    start = f"analysts waker start --token-file {run.instance.secrets_dir / 'waker.token'}"
+    assert data["person_command"] == ("analysts waker resume" if running else f"analysts waker resume && {start}")
+
+
+@pytest.mark.parametrize("path", ["deploy/operator_workspace/CLAUDE.md", "skills/operator/SKILL.md"])
+def test_operator_texts_say_never_to_search_for_a_command(path):
+    text = (ROOT / path).read_text()
+    assert "the command in `person_command`" in text and "never search files for a command" in text

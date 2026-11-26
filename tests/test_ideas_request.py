@@ -312,3 +312,14 @@ def test_operator_texts_ask_the_analyst_and_are_cordial(path):
     assert "analysts idea request" in text and "analysts idea wait" in text
     assert "let me contact the Analyst" in text and "cordial" in text
     assert "you cannot trigger analysis" not in text.lower() and "You cannot trigger analysis" not in text
+
+
+@pytest.mark.parametrize("path", ["deploy/operator_workspace/CLAUDE.md", "skills/operator/SKILL.md"])
+def test_operator_texts_agree_on_the_current_rules(path):
+    """The workspace file and the skill are both read by the Operator: neither may lag the other."""
+    text = (ROOT / path).read_text()
+    assert 'idea request "' not in text and 'idea submit "' not in text and "idea request '" in text and "idea submit '" in text
+    assert "single quotes" in text and "about 30 minutes" in text and "about 20 minutes" not in text
+    for word in ("no_rule", "rule_shadowed", "paused", "max_daily_cost_usd", "no_publish_token", "counsel_not_ready", "hub_unreadable",
+                 "counsel_stalled", "lost", "warning", "person_command"):
+        assert word in text, word

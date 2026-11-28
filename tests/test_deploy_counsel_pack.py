@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -245,13 +246,14 @@ def test_pack_rr_none_with_reason_when_calc_fails_or_no_levels():
 
 
 def test_earnings_inside_window_semantics():
-    # as_of Fri 2026-11-20 + 5 weekdays = Fri 2026-11-27, + 20 calendar days = 2026-12-17
-    assert cr.earnings_inside_window("2026-11-20", "2026-12-17", 5, 20) is True
-    assert cr.earnings_inside_window("2026-11-20", "2026-12-18", 5, 20) is False
+    # as_of Fri 2026-11-20 + 5 trading sessions = Mon 2026-11-30 (Thanksgiving Thu 2026-11-26 skipped), + 20 calendar days = 2026-12-20
+    assert cr.earnings_inside_window("2026-11-20", "2026-12-18", 5, 20) is True
+    assert cr.earnings_inside_window("2026-11-20", "2026-12-20", 5, 20) is True
+    assert cr.earnings_inside_window("2026-11-20", "2026-12-21", 5, 20) is False
     assert cr.earnings_inside_window("2026-11-20", None, 5, 20) is None
     assert cr.earnings_inside_window("2026-11-20", "2026-12-01", None, 20) is None
     pack = cr.build_pack(content(), _fetch_dates(["2026-11-20"]), lambda s, a: LEVELS, calc=fake_calc)
-    assert pack["computed"]["earnings_inside_window"] is True       # 2026-12-04 <= 2026-12-17
+    assert pack["computed"]["earnings_inside_window"] is True       # 2026-12-04 <= 2026-12-20
 
 
 def test_old_atr20_not_in_check_figures():
@@ -312,3 +314,68 @@ def test_real_variant_file_has_required_content():
         assert needle in t, needle
     for bad in ("thesis_get", "analysts calc", "get_levels", "heredoc"):
         assert bad not in t, bad
+
+
+def test_us_market_holidays_and_trading_days_match_thesis():
+    from analysts import thesis
+    expected_2026 = {
+        date(2026, 1, 1),    # New Year's Day
+        date(2026, 1, 19),   # MLK Jr. Day
+        date(2026, 2, 16),   # Presidents' Day
+        date(2026, 4, 3),    # Good Friday
+        date(2026, 5, 25),   # Memorial Day
+        date(2026, 6, 19),   # Juneteenth
+        date(2026, 7, 3),    # Independence Day (Sat 7/4 observed Fri)
+        date(2026, 9, 7),    # Labor Day
+        date(2026, 11, 26),  # Thanksgiving
+        date(2026, 12, 25),  # Christmas
+    }
+    assert cr.us_market_holidays(2026) == expected_2026
+    # NYSE Rule 7.2: Saturday New Year's Day (2022-01-01) is not observed on 2021-12-31
+    assert date(2021, 12, 31) not in cr.us_market_holidays(2021)
+    assert cr.is_trading_day(date(2021, 12, 31)) is True
+    assert date(2022, 1, 1) not in cr.us_market_holidays(2022)
+    assert date(2023, 1, 2) in cr.us_market_holidays(2023)          # Sun 2023-01-01 observed Mon
+    # Juneteenth starts 2022 and observes weekends
+    assert date(2021, 6, 18) not in cr.us_market_holidays(2021)
+    assert date(2022, 6, 20) in cr.us_market_holidays(2022)         # Sun 2022-06-19 observed Mon
+    assert date(2027, 6, 18) in cr.us_market_holidays(2027)         # Sat 2027-06-19 observed Fri
+    # Independence Day & Christmas weekend observations
+    assert date(2021, 7, 5) in cr.us_market_holidays(2021)          # Sun 2021-07-04 observed Mon
+    assert date(2021, 12, 24) in cr.us_market_holidays(2021)        # Sat 2021-12-25 observed Fri
+    assert date(2022, 12, 26) in cr.us_market_holidays(2022)        # Sun 2022-12-25 observed Mon
+    for year in range(2021, 2029):
+        assert cr.us_market_holidays(year) == thesis.us_market_holidays(year)
+    assert cr.is_trading_day(date(2026, 11, 25)) is True
+    assert cr.is_trading_day(date(2026, 11, 26)) is False           # Thanksgiving
+    assert cr.is_trading_day(date(2026, 11, 27)) is True
+    assert cr.is_trading_day(date(2026, 11, 28)) is False           # Saturday
+
+
+def test_asof_ny_date_and_late_night_utc_run():
+    assert cr.asof_ny_date("2026-11-26T01:48:03Z") == "2026-11-25"
+    assert cr.asof_ny_date("2026-07-02T03:00:00Z") == "2026-07-01"
+    assert cr.asof_ny_date("2026-11-25") == "2026-11-25"
+    assert cr.asof_ny_date(None) is None
+
+
+def test_thanksgiving_weekday_gap_and_add_weekdays():
+    assert cr.weekday_gap("2026-11-25", "2026-11-26") == 0
+    assert cr.weekday_gap("2026-11-25", "2026-11-26T01:48:03Z") == 0
+    assert cr.weekday_gap("2026-11-25", "2026-11-27") == 1
+    assert cr.add_weekdays("2026-11-26T01:48:03Z", 1).isoformat() == "2026-11-27"
+    assert cr.add_weekdays("2026-11-25", 2).isoformat() == "2026-11-30"
+
+
+def test_build_pack_late_night_run_not_stale_and_uses_ny_date():
+    seen = []
+
+    def levels_fn(sym, as_of_day, bm=None):
+        seen.append(as_of_day)
+        return {"status": "unknown"}
+
+    c = dict(content(), as_of="2026-11-26T01:48:03Z")
+    pack = cr.build_pack(c, _fetch_dates(["2026-11-25"]), levels_fn)
+    assert seen == ["2026-11-25"]
+    assert "stale" not in pack["subject"] and "STALE" not in cr.render_pack(pack)
+    assert "earnings_window_rule" in cr.computed_figures(c, 100.0, {}, "2026-11-26T01:48:03Z", fake_calc)

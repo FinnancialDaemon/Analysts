@@ -24,6 +24,7 @@ ROUTES = (
     ("datafeeder", "GET", "/v1/futures"),
     ("datafeeder", "GET", "/v1/lookup"),
     ("datafeeder", "GET", "/v1/earnings"),
+    ("datafeeder", "GET", "/v1/earnings/calendar"),
     ("newsfeeder", "GET", "/v1/health"),
     ("newsfeeder", "GET", "/v1/news"),
     ("newsfeeder", "GET", "/v1/news/search"),

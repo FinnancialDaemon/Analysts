@@ -92,6 +92,7 @@ NOT_EXPOSED = {
     ("datafeeder", "/v1/lookup"): "Only lists the symbols the person fetched once by hand (`datafeeder lookup`); they are not maintained, so an agent must not mistake them for collected data.",
     ("newsfeeder", "/v1/lookup"): "Only lists the person's one-time news lookups (a cost log); the lookup itself is a CLI action of the person, never an agent tool.",
     ("datafeeder", "/v1/earnings"): "Read only inside get_levels (and `analysts levels`), which computes the next and last report date around as_of itself and turns any failure into status unknown.",
+    ("datafeeder", "/v1/earnings/calendar"): "Market-wide earnings calendar window read only by the person's `analysts radar earnings` Stage-1 filter (pure code), never by an agent session.",
     ("newsfeeder", "/v1/counts"): "Vendor daily mention counts for the radar's news intensity: read only by the person's `analysts radar` commands (pure code), never by an agent session.",
     ("eventhub", "/v1/events/stream"): "SSE push: agents are sessions and hold no stream open; waking is the waker's job (EventHub design section 5).",
     ("eventhub", "/v1/cursor"): "A consumer cursor belongs to the waker's token: an agent neither reads nor moves it, and the POST is a write.",
@@ -320,7 +321,7 @@ def build_server(clients: dict, db_path=None, name: str = "analysts", notes_dir=
         rest = clients.get("datafeeder")
         if rest is None:
             raise _tool_error("datafeeder is not configured: no readable token file; the person creates one with that service's CLI")
-        today = (clock or Clock()).now().date().isoformat()
+        today = thesis_mod.ny_date((clock or Clock()).now()).isoformat()
         try:
             report = levels_mod.run_with(rest.get_status, symbol=symbol, as_of=as_of, benchmark=benchmark, today=today)
         except AnalystsError as e:

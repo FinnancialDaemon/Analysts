@@ -5,11 +5,11 @@ stored broker capital and the risk percent given for THAT idea; it is never stor
 """
 import json
 from pathlib import Path
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from analysts import cli
+from analysts import cli, desk
 from test_cli import Run, verdict_json
 
 pytestmark = pytest.mark.unit
@@ -331,7 +331,7 @@ def test_brief_and_plan_are_in_the_operator_group_and_not_in_other_profiles():
 
 # ---- the operator profile (O7): its group, in the CLI; the workspace settings are checked when the folder exists -------------------
 OPERATOR_GROUP = {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "request", "show", "wait", "list", "card"}, "candidate": {"list", "show"},
-                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None}
+                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "levels": None, "study": None, "calc": None, "mcp": None}
 
 
 def test_the_operator_profile_group_is_exactly_this():
@@ -651,3 +651,15 @@ def test_evaluar_idea_skill_new_rules():
                  "~/.analysts/lens.md", "Todavía no lo recomendamos: sólo si <wait_for>"):
         assert part in t, part
     assert "--risk-pct" not in t and "|objetivo - entrada|" not in t
+
+
+def test_timing_uses_ny_date_and_skips_holidays(run, valid, clock):
+    clock._now = datetime(2026, 11, 26, 1, 48, 3, tzinfo=timezone.utc)
+    v = absolute(valid, as_of="2026-11-26T01:48:03Z")
+    v["plan"]["entry_window_sessions"] = 1
+    assert desk._timing(v, None)["last_entry_about"] == "2026-11-27"
+    approved(run, v)
+    t = brief(run)["theses"][0]["timing"]
+    assert t["last_entry_about"] == "2026-11-27"
+    v2 = {**v, "plan": {**v["plan"], "entry_window_sessions": 2}}
+    assert desk._timing(v2, None)["last_entry_about"] == "2026-11-30"

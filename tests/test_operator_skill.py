@@ -60,3 +60,15 @@ def test_forbidden_commands_never_appear_as_instructions():
     for line in commands("analysts "):
         assert not line.startswith(("settings", "waker", "counsel", "filing", "radar", "thesis draft", "thesis revise"))
     assert "registrar order void" in TEXT and "never yours" in TEXT
+
+
+def test_holiday_and_limit_rules_are_stated_in_operator_skill():
+    low = TEXT.lower()
+    assert "weekend" in low and "market holiday" in low and "closed market" in low and "last_bar_date" in TEXT
+    assert "spent_today_usd" in TEXT and "max_daily_cost_usd" in TEXT
+    assert "max_wakes_per_hour" in TEXT and "max_wakes_per_day" in TEXT and "never block a request" in low
+
+
+def test_ticker_lookup_for_missing_bars_is_in_operator_skill():
+    assert "analysts ticker lookup SYMBOL" in TEXT
+    assert "maintained: false" in TEXT and "unset:max_ticker_lookups_per_day" in TEXT

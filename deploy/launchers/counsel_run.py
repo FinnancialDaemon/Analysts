@@ -23,10 +23,12 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
+NY_TZ = ZoneInfo("America/New_York")
 PROMPT_RE = re.compile(r"thesis (\d+), version (\d+), content hash ([0-9a-f]{64})")
 VERDICTS = {"approve", "require_changes", "reject"}
 
@@ -213,23 +215,115 @@ def plan_levels(plan, direction, h, atr14=None):
     return out
 
 
+def _easter(year):
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, p = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, p + 1)
+
+
+def _nth_weekday(year, month, weekday, n):
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def _last_weekday(year, month, weekday):
+    nxt = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last = nxt - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _observed(d, *, skip_saturday=False):
+    if d.weekday() == 5:
+        return None if skip_saturday else d - timedelta(days=1)
+    return d + timedelta(days=1) if d.weekday() == 6 else d
+
+
+_HOLIDAY_CACHE = {}
+
+
+def us_market_holidays(year):
+    """US equity market (NYSE/Nasdaq) regular holidays for `year`."""
+    cached = _HOLIDAY_CACHE.get(year)
+    if cached is not None:
+        return cached
+    days = {
+        _nth_weekday(year, 1, 0, 3),            # MLK Jr. Day
+        _nth_weekday(year, 2, 0, 3),            # Washington's Birthday
+        _easter(year) - timedelta(days=2),      # Good Friday
+        _last_weekday(year, 5, 0),              # Memorial Day
+        _nth_weekday(year, 9, 0, 1),            # Labor Day
+        _nth_weekday(year, 11, 3, 4),           # Thanksgiving Day
+    }
+    nyd = _observed(date(year, 1, 1), skip_saturday=True)
+    if nyd is not None:
+        days.add(nyd)
+    if year >= 2022:
+        jt = _observed(date(year, 6, 19))       # Juneteenth
+        if jt is not None:
+            days.add(jt)
+    for month, day in ((7, 4), (12, 25)):
+        obs = _observed(date(year, month, day))
+        if obs is not None:
+            days.add(obs)
+    res = frozenset(days)
+    _HOLIDAY_CACHE[year] = res
+    return res
+
+
+def is_trading_day(d):
+    return d.weekday() < 5 and d not in us_market_holidays(d.year)
+
+
+def asof_ny_date(v):
+    """Calendar date YYYY-MM-DD in America/New_York for an ISO timestamp (or a YYYY-MM-DD date string), or None."""
+    if v is None:
+        return None
+    s = str(v).strip()
+    if DATE_RE.match(s):
+        try:
+            return date.fromisoformat(s).isoformat()
+        except ValueError:
+            return None
+    try:
+        d = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.astimezone(NY_TZ).date().isoformat()
+
+
 def add_weekdays(day, n):
+    """Advance `n` US trading sessions after `day` (skipping weekends and NYSE/Nasdaq holidays)."""
+    if not isinstance(day, date):
+        day = date.fromisoformat(asof_ny_date(day))
     while n > 0:
         day += timedelta(days=1)
-        if day.weekday() < 5:
+        if is_trading_day(day):
             n -= 1
     return day
 
 
 def earnings_inside_window(as_of_date, report_date, entry_window_sessions, max_holding_days):
-    """Same semantics as analysts.thesis.earnings_inside_window: report <= as_of + entry_window_sessions WEEKDAYS + max_holding_days CALENDAR days.
+    """Same semantics as analysts.thesis.earnings_inside_window: report <= as_of (NY date) + entry_window_sessions TRADING SESSIONS + max_holding_days CALENDAR days.
     None when a needed field is missing or unreadable."""
     ok = lambda v: isinstance(v, int) and not isinstance(v, bool)  # noqa: E731
     if not (ok(entry_window_sessions) and ok(max_holding_days)) or not isinstance(report_date, str) or not DATE_RE.match(report_date):
         return None
+    ny_str = asof_ny_date(as_of_date)
+    if ny_str is None:
+        return None
     try:
         day = datetime.strptime(report_date, "%Y-%m-%d").date()
-        base = datetime.strptime(as_of_date, "%Y-%m-%d").date()
+        base = datetime.strptime(ny_str, "%Y-%m-%d").date()
     except (ValueError, TypeError):
         return None
     return day <= add_weekdays(base, entry_window_sessions) + timedelta(days=max_holding_days)
@@ -272,7 +366,7 @@ def computed_figures(content, last, levels, as_of_date, calc):
     e = levels.get("earnings") if isinstance(levels, dict) else None
     nrd = e.get("next_report_date") if isinstance(e, dict) else None
     out["earnings_inside_window"] = earnings_inside_window(as_of_date, nrd, plan.get("entry_window_sessions"), plan.get("max_holding_days"))
-    out["earnings_window_rule"] = "report <= as_of + entry_window_sessions weekdays + max_holding_days calendar days (widest reading, holidays ignored)"
+    out["earnings_window_rule"] = "report <= as_of (NY date) + entry_window_sessions trading sessions (US holidays skipped) + max_holding_days calendar days (widest reading)"
     return out
 
 
@@ -330,13 +424,13 @@ SYMBOL_RE = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 
 
 def weekday_gap(last_date, as_of_date):
-    """Number of weekdays after last_date up to and including as_of_date (0 when last_date >= as_of_date)."""
-    a = datetime.strptime(last_date, "%Y-%m-%d").date()
-    b = datetime.strptime(as_of_date, "%Y-%m-%d").date()
+    """Number of US trading sessions after last_date up to and including as_of_date (0 when last_date >= as_of_date)."""
+    a = datetime.strptime(asof_ny_date(last_date), "%Y-%m-%d").date()
+    b = datetime.strptime(asof_ny_date(as_of_date), "%Y-%m-%d").date()
     n, d = 0, a
     while d < b:
         d += timedelta(days=1)
-        if d.weekday() < 5:
+        if is_trading_day(d):
             n += 1
     return n
 
@@ -344,17 +438,18 @@ def weekday_gap(last_date, as_of_date):
 def _symbol_pack(symbol, as_of, fetch):
     if not isinstance(symbol, str) or not SYMBOL_RE.fullmatch(symbol):
         return {"symbol": str(symbol)[:12], "available": False, "reason": "bad symbol"}
-    if as_of is None:
+    as_of_day = asof_ny_date(as_of)
+    if as_of is None or as_of_day is None:
         return {"symbol": symbol, "available": False, "reason": "thesis as_of unreadable"}
     try:
         rows = fetch(symbol, as_of)
     except Exception as e:  # any failure is "unavailable", never an invented number
         return {"symbol": symbol, "available": False, "reason": f"DataFeeder not readable ({type(e).__name__})"}
-    rows = [r for r in rows if r["date"] <= as_of[:10]]  # defence in depth: nothing after as_of
+    rows = [r for r in rows if r["date"] <= as_of_day]  # defence in depth: nothing after the NY session date of as_of
     if not rows:
         return {"symbol": symbol, "available": False, "reason": "DataFeeder returned no bars"}
     h = helpers(rows)
-    gap = weekday_gap(h["last_date"], as_of[:10])
+    gap = weekday_gap(h["last_date"], as_of_day)
     p = {"symbol": symbol, "available": True, "helpers": h,
          "bars": [[r["date"], r["open"], r["high"], r["low"], r["close"], r["volume"]] for r in rows[-BARS_N:]]}
     if gap > STALE_DAYS:
@@ -368,18 +463,19 @@ def build_pack(content, fetch, levels, calc=None):
     with `status` is also accepted); calc(entry_low, entry_high, stop, target, direction) -> reward-risk dict. Each may fail; the pack then says so."""
     c = content if isinstance(content, dict) else {}
     as_of = norm_asof(c.get("as_of"))
+    as_of_day = asof_ny_date(as_of)
     subj = c.get("subject")
     pack = {"as_of": as_of, "bars_columns": ["date", "open", "high", "low", "close", "volume"],
             "subject": _symbol_pack(subj, as_of, fetch), "benchmark": _symbol_pack(c.get("benchmark"), as_of, fetch)}
     lv = None
-    valid = bool(as_of and isinstance(subj, str) and SYMBOL_RE.fullmatch(subj))
+    valid = bool(as_of and as_of_day and isinstance(subj, str) and SYMBOL_RE.fullmatch(subj))
     if valid:
         bm = c.get("benchmark")
         try:
-            lv = levels(subj, as_of[:10], bm if isinstance(bm, str) and SYMBOL_RE.fullmatch(bm) else None)
+            lv = levels(subj, as_of_day, bm if isinstance(bm, str) and SYMBOL_RE.fullmatch(bm) else None)
         except TypeError:
             try:
-                lv = levels(subj, as_of[:10])
+                lv = levels(subj, as_of_day)
             except Exception:
                 lv = None
         except Exception:
@@ -399,7 +495,7 @@ def build_pack(content, fetch, levels, calc=None):
         atr14 = atr14 if isinstance(atr14, (int, float)) and not isinstance(atr14, bool) and atr14 > 0 else None
         s["plan_levels"] = plan_levels(c.get("plan"), c.get("direction"), s["helpers"], atr14)
         calc_fn = calc or (lambda *a: (_ for _ in ()).throw(ValueError("no calc available")))
-        pack["computed"] = computed_figures(c, s["helpers"]["last_close"], {"atr_14": atr14, "earnings": e}, as_of[:10], calc_fn)
+        pack["computed"] = computed_figures(c, s["helpers"]["last_close"], {"atr_14": atr14, "earnings": e}, as_of_day, calc_fn)
     return pack
 
 
@@ -418,7 +514,7 @@ def render_pack(pack):
             out.append(f"  UNAVAILABLE: {p['reason']}")
             continue
         if p.get("stale"):
-            out.append(f"  WARNING STALE DATA: the last bar is {p['stale_days']} weekdays before as_of (last_date {p['helpers']['last_date']}); "
+            out.append(f"  WARNING STALE DATA: the last bar is {p['stale_days']} trading sessions before as_of (last_date {p['helpers']['last_date']}); "
                        "levels, ATR and distances are NOT current. Say so in your reasoning.")
         out.append("  raw helpers from the bars below (simple ATR20, highs and lows; NOT the check figures, use LEVELS and COMPUTED): " + json.dumps(p["helpers"], sort_keys=True))
         if "plan_levels" in p:

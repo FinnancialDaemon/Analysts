@@ -14,8 +14,8 @@ radar (not the point-in-time `asof` view of the bars route).
 
 Window read: the CALENDAR_DAYS calendar days ending at as_of. Measures
 (percent fields are percent: 2.5 means 2.5 percent):
-  stale_sessions   weekdays after the last bar up to and including
-                   as_of; holidays are counted, so it is approximate
+  stale_sessions   US trading sessions after the last bar up to and
+                   including as_of (weekends and market holidays skipped)
   atr_14, atr_pct  Wilder: TR = max(H-L, |H-Cprev|, |L-Cprev|); the
                    first ATR is the mean of the first 14 TRs of the
                    window, then ATR = (ATR*13 + TR)/14;
@@ -49,7 +49,7 @@ import math
 import statistics
 from datetime import date, timedelta
 
-from analysts import study
+from analysts import study, thesis
 from analysts.errors import AnalystsError
 
 ATR_N = 14
@@ -254,13 +254,8 @@ def relative(rows, bench_rows, benchmark):
 
 
 def weekdays_after(last, as_of):
-    """Weekdays after `last` up to and including `as_of`."""
-    d = date.fromisoformat(last) + timedelta(days=1)
-    end, n = date.fromisoformat(as_of), 0
-    while d <= end:
-        n += d.weekday() < 5
-        d += timedelta(days=1)
-    return n
+    """US trading sessions after `last` up to and including `as_of`."""
+    return thesis.weekdays_between(last, as_of)
 
 
 # ---- earnings --------------------------------------------------------
@@ -395,9 +390,8 @@ def _caveats(out, rows, open_missing, notes):
                  "close, ATR, SMA and swing figures may still change")
     if out["stale_sessions"]:
         c.append(f"stale bars: the last bar ({out['last_bar_date']}) is "
-                 f"{out['stale_sessions']} weekday(s) before as_of "
-                 f"{out['as_of']}; holidays are not excluded, so this is "
-                 "approximate")
+                 f"{out['stale_sessions']} trading session(s) before as_of "
+                 f"{out['as_of']} (weekends and market holidays skipped)")
     fb = sum(1 for r in rows if r["high"] is None or r["low"] is None)
     if fb:
         c.append(f"OHLC fallback: {fb} of {len(rows)} bars lack high or "
@@ -487,7 +481,7 @@ def run_with(get, *, symbol, as_of, benchmark, today):
 
 def run(instance, clock, *, symbol, as_of, benchmark):
     """The CLI path: the same client as `study` (http.client, GET)."""
-    today = clock.now().date().isoformat()
+    today = thesis.ny_date(clock.now()).isoformat()
     p = validate(symbol=symbol, as_of=as_of, benchmark=benchmark,
                  today=today)
     feeder = study.Feeder(instance.service_url("datafeeder"),

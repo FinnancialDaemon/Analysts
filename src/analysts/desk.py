@@ -7,7 +7,7 @@ plan  : stage 3, after the person says "go" on one thesis: shares, capital used,
         Never stored: a thesis carries no order field. Nothing here places, routes, simulates or records an order.
 
 Timing: the Registrar counts `max_holding_days` from the ENTRY bar, not from `as_of`. Before entry the brief shows the last day the entry can still happen
-(about `as_of` + `entry_window_sessions` weekdays, holidays ignored) and the rule "exit at most entry + max_holding_days"; the exit-by DATE exists only once a real
+(`as_of` in New York time + `entry_window_sessions` trading sessions, US market holidays skipped) and the rule "exit at most entry + max_holding_days"; the exit-by DATE exists only once a real
 fill date is known (`--fill-date ID=DATE`, read by the Operator from `registrar order list`); this module cannot read the Registrar. Plan prices are taken as USD
 (a thesis has no currency field): a broker capital in any other currency needs the person's `--fx`, which is never estimated.
 
@@ -92,13 +92,13 @@ def _counsel(view):
             "earlier_rounds": [{"version": v["version"], "verdict": v["verdict"]} for v in verdicts[:-1]]}
 
 
-_add_weekdays = thesis.add_weekdays      # weekdays only, market holidays ignored (so 'about')
+_add_weekdays = thesis.add_weekdays      # US trading sessions (weekends and NYSE/Nasdaq holidays skipped)
 
 
 def _timing(c, fill_date):
     plan = c.get("plan") or {}
     window, hold = plan.get("entry_window_sessions"), plan.get("max_holding_days")
-    last_entry = _add_weekdays(thesis.parse_time(c["as_of"]).date(), window or 0).isoformat()
+    last_entry = _add_weekdays(thesis.ny_date(thesis.parse_time(c["as_of"])), window or 0).isoformat()
     exit_by = (date.fromisoformat(fill_date) + timedelta(days=hold or 0)).isoformat() if fill_date else None
     return {"entry_window_sessions": window, "last_entry_about": last_entry, "max_holding_days": hold,
             "exit_rule": "exit at most entry + max_holding_days calendar days", "fill_date": fill_date, "exit_by": exit_by,
@@ -107,7 +107,7 @@ def _timing(c, fill_date):
 
 def _item(store, view, now, fills=None):
     c = view["content"]
-    today = now.date().isoformat()
+    today = thesis.ny_date(now).isoformat()
     levels = _levels(c)
     earnings = _earnings(c)
     status = store.plan_status(view["id"])
@@ -203,7 +203,7 @@ def _pct(x):
 
 
 def _timing_line(t):
-    line = f"  Entrada: a más tardar hacia {t['last_entry_about']} (as_of + {t['entry_window_sessions']} sesiones, sin festivos). Salida: a más tardar entrada + {t['max_holding_days']} días naturales"
+    line = f"  Entrada: a más tardar hacia {t['last_entry_about']} (as_of + {t['entry_window_sessions']} sesiones hábiles de mercado). Salida: a más tardar entrada + {t['max_holding_days']} días naturales"
     if t["exit_by"]:
         return line + f"; con tu compra del {t['fill_date']}: {t['exit_by']}"
     return line + "; sin fecha de compra conocida"
@@ -211,7 +211,7 @@ def _timing_line(t):
 
 def _excluded_line(out):
     who = ", ".join(f"#{d['id']} {d['subject']}" for d in out["excluded_detail"])
-    return f"Fuera por ventana de entrada vencida (aprox.: se cuentan solo días hábiles, sin festivos): {who}"
+    return f"Fuera por ventana de entrada vencida (aprox.: se cuentan sesiones hábiles de mercado en NY): {who}"
 
 
 def render_brief(out):

@@ -288,9 +288,10 @@ def test_request_is_refused_when_counsel_cannot_run(run, clock, hub):
 
 
 def test_request_warns_when_only_one_wake_is_left(run, clock, hub):
-    ready(run, clock, day=1).close()
+    ready(run, clock, cost=300, cap=5).close()
     code, data, _ = asked(run)
-    assert code == 0 and data["status"] == "sent" and "waker counsel requeue" in data["warning"]
+    assert code == 0 and data["status"] == "sent"
+    assert "the cost cap leaves one wake" in data["warning"] and "waker counsel requeue" in data["warning"]
 
 
 def test_no_warning_with_room_for_two_wakes(run, clock, hub):
@@ -298,16 +299,22 @@ def test_no_warning_with_room_for_two_wakes(run, clock, hub):
     assert "warning" not in asked(run)[1]
 
 
+def test_no_warning_when_only_wake_counts_leave_one_wake(run, clock, hub):
+    ready(run, clock, hour=1, day=1, cost=50, cap=5).close()
+    code, data, _ = asked(run)
+    assert code == 0 and data["status"] == "sent" and "warning" not in data
+
+
 def test_a_stalled_counsel_round_carries_the_requeue_command(run, clock, hub, valid):
-    s, ref = requested(run, clock, hub)
-    s.set_setting("max_wakes_per_day", 1, actor="person")
+    s, ref = requested(run, clock, hub, cost=300, cap=5)
     e = engine(s, clock, Steps(drafting(s, valid, "NVDA")))
     e.offer(hub.events[-1])
     e.tick()
     e.tick()
     s.close()
     thesis_view = show(run, ref)["theses"][0]
-    assert thesis_view["counsel"] == "stalled" and thesis_view["person_command"] == f"analysts waker counsel requeue {thesis_view['id']}"
+    assert thesis_view["counsel"] == "stalled" and thesis_view["counsel_reason"] == "max_daily_cost_usd"
+    assert thesis_view["person_command"] == f"analysts waker counsel requeue {thesis_view['id']}"
 
 
 # ---- 7. a person's idea also finishes when Counsel cannot --------------------------------------------------------------------

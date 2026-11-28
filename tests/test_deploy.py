@@ -561,6 +561,7 @@ def test_operator_settings_keep_the_deny_rules(tmp_path):
     assert render(d).returncode == 0
     cfg = json.loads((d / ".claude/settings.json").read_text())
     assert cfg["env"]["ANALYSTS_WAKE_PROFILE"] == "operator"
+    assert "Bash(analysts ticker lookup *)" in cfg["permissions"]["allow"]
     deny = cfg["permissions"]["deny"]
     for rule in ("Bash(analysts waker *)", "Bash(analysts counsel *)",
                  "Bash(analysts settings *)",
@@ -574,7 +575,7 @@ def test_operator_claude_md_keeps_the_rules():
     t = (DEPLOY / "operator_workspace/CLAUDE.md").read_text()
     for part in ("operator ideas", "outside the operator profile's "
                  "commands", "report list|show", "Todavía no",
-                 "You never"):
+                 "You never", "analysts ticker lookup SYMBOL"):
         assert part in t, part
     assert "wait_for" not in next(
         x for x in t.splitlines() if x.startswith("`analysts operator ideas"))
@@ -605,7 +606,8 @@ def test_template_has_exactly_the_two_placeholders():
 
 # ---- style ---------------------------------------------------------------
 def test_new_test_files_keep_lines_under_79_characters():
-    for name in ("test_deploy.py", "deploy_support.py"):
+    for name in ("test_deploy.py", "deploy_support.py",
+                 "test_ticker_lookup.py", "test_earnings_picks.py"):
         text = (ROOT / "tests" / name).read_text().splitlines()
         for i, line in enumerate(text, 1):
             assert len(line) < 79, (name, i)

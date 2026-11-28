@@ -5,7 +5,8 @@ submit : one `message` event, topic `idea`, payload {topic, origin: user, text},
          (512 characters), or one read from a file, is saved unchanged as the person's note `<notes_dir>/<ref>.md` and the event text is `note:<ref>` (the Analyst reads
          it through the note_get tool). The words are never rewritten.
 request: one `message` event, topic `ideas_request` ("any ideas?"): the Analyst searches for fresh ideas. The ref is `ask-<UTC>-<6 hex>`. Nothing is
-         sent when the waker would skip it (no rule, paused, limits); while a request is still in progress its ref is returned instead of a second one.
+         sent when the waker would skip it (no rule, paused, unset politics, cost cap; the hourly and daily launch counts do not refuse a person request);
+         while a request is still in progress its ref is returned instead of a second one.
 wait   : read-only; polls `show` for a request or an idea until it is finished, nothing can happen (no waker) or --timeout seconds passed.
 show   : read-only; looks the event up on the hub (read token), the linked theses in the Analyst store and the waker audit, and prints one JSON object.
 list   : read-only; the ideas known locally (theses whose trigger kind is idea).
@@ -37,9 +38,10 @@ REQUEST_TEMPLATE = "idea_search"
 START_COMMAND = "analysts waker start --token-file {token}"
 RESUME_COMMAND = "analysts waker resume"
 RULE_COMMAND = "analysts waker rules add --topic ideas_request --profile analyst --template idea_search"
+COST_CAP_COMMAND = "analysts settings set max_daily_cost_usd N"
 PUBLISH_TOKEN_COMMAND = "eventhub tokens create eventhub-manual --scopes publish --source manual --file {path}"
 DEFAULT_REQUEST = "any ideas?"
-TWO_WAKES_WARNING = ("the limits leave one wake: the search runs, but a Counsel round would be skipped "
+TWO_WAKES_WARNING = ("the cost cap leaves one wake: the search runs, but a Counsel round would be skipped "
                      "(then: `analysts waker counsel requeue ID`)")
 BACKLOG_RE = re.compile(r"^skipped_backlog:(\d+)->(\d+)\Z")
 ASK_RE = re.compile(r"^ask-(\d{8}T\d{6}Z)-[0-9a-f]{6}\Z")
@@ -548,7 +550,8 @@ def _pending_request(instance, clock):
 
 
 def _blocked_reason(instance, clock, event):
-    """Why the waker would not wake for a request right now (its own checks, read-only), or None."""
+    """Why the waker would not wake for a request right now (its own checks, read-only), or None. A person request is not refused by the hourly or
+    daily launch counts (neither the Analyst search nor its Counsel round), while the daily cost cap still applies."""
     store = _open_store(instance, clock)
     if store is None:
         return "no_rule"
@@ -558,27 +561,38 @@ def _blocked_reason(instance, clock, event):
             return "no_rule"
         if rule["template"] != REQUEST_TEMPLATE:
             return "rule_shadowed"
+        person = waker.person_request(event)
         engine = waker.Engine(store, clock)
-        reason = engine._skip_reason(waker.Group("analyst", REQUEST_TEMPLATE, clock.now()))
+        reason = engine._skip_reason(waker.Group("analyst", REQUEST_TEMPLATE, clock.now(), person=person))
         if reason is None:                                  # a search whose drafts Counsel cannot judge is money for nothing
-            counsel = engine._skip_reason(waker.Group("counsel", "counsel_review", clock.now()))
+            counsel = engine._skip_reason(waker.Group("counsel", "counsel_review", clock.now(), person=person))
             reason = counsel and f"counsel_not_ready:{counsel}"
         return reason
     finally:
         store.close()
 
 
+def _spending(instance, clock):
+    """The counted spending today (UTC) and the daily cost ceiling, in USD, or {} when no store exists yet."""
+    store = _open_store(instance, clock)
+    if store is None:
+        return {}
+    try:
+        midnight = clock.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        return {"spent_today_usd": round(store.cost_cents_since(midnight) / 100, 2), "max_daily_cost_usd": store.get_setting("max_daily_cost_usd")}
+    finally:
+        store.close()
+
+
 def _short_of_two_wakes(instance, clock):
-    """A warning when the limits leave room for the search but not for the Counsel round after it, or None."""
+    """A warning when the cost cap leaves room for the search but not for the Counsel round after it, or None."""
     store = _open_store(instance, clock)
     if store is None:
         return None
     try:
         now = clock.now()
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        short = (store.launches_since(now - timedelta(hours=1)) + 2 > store.get_setting("max_wakes_per_hour")
-                 or store.launches_since(midnight) + 2 > store.get_setting("max_wakes_per_day")
-                 or store.cost_cents_since(midnight) + 2 * store.get_setting("wake_cost_cents") > store.get_setting("max_daily_cost_usd") * 100)
+        short = store.cost_cents_since(midnight) + 2 * store.get_setting("wake_cost_cents") > store.get_setting("max_daily_cost_usd") * 100
         return TWO_WAKES_WARNING if short else None
     finally:
         store.close()
@@ -589,11 +603,16 @@ def request(instance, clock, args, out, err):
 
     def answer(code, **data):
         data["waker_running"] = _waker_running(instance)
-        if data.get("reason") == "no_rule":
+        reason = data.get("reason")
+        if data.get("status") in ("sent", "already_in_progress") or reason == "max_daily_cost_usd":
+            data.update(_spending(instance, clock))
+        if reason == "no_rule":
             data["person_command"] = RULE_COMMAND
-        elif data.get("reason") == "rule_shadowed":
+        elif reason == "rule_shadowed":
             data["person_command"] = "analysts waker rules list"
-        elif data.get("reason") == "paused":
+        elif reason == "max_daily_cost_usd":
+            data["person_command"] = COST_CAP_COMMAND
+        elif reason == "paused":
             start = START_COMMAND.format(token=instance.secrets_dir / "waker.token")
             data["person_command"] = RESUME_COMMAND if data["waker_running"] else f"{RESUME_COMMAND} && {start}"
         elif "person_command" not in data and not data["waker_running"]:

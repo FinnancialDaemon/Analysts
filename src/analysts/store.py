@@ -39,19 +39,22 @@ CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings_history (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, name TEXT NOT NULL, before TEXT, after TEXT NOT NULL, actor TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ticker_lookups (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS earnings_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, as_of TEXT NOT NULL, data_date TEXT NOT NULL, created_at TEXT NOT NULL, summary_json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS earnings_candidates (run_id INTEGER NOT NULL REFERENCES earnings_runs(id), symbol TEXT NOT NULL, rank INTEGER, style TEXT, score_a REAL NOT NULL, score_b REAL NOT NULL, report_date TEXT NOT NULL, sessions_to_report INTEGER NOT NULL, market_cap REAL, num_estimates INTEGER, price REAL NOT NULL, dollar_volume_20d REAL NOT NULL, details_json TEXT NOT NULL, PRIMARY KEY (run_id, symbol));
 """
-APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + calls.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history")
+APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + calls.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history", "ticker_lookups", "earnings_runs", "earnings_candidates")
 # Settings are the person's politics: no default is adopted. name -> (minimum, what an unset value means)
 SETTINGS = {
     "max_counsel_rounds": (1, "unset: after a dispute the Analyst cannot revise or ask again; it can only shelve or withdraw (the user chose 2)"),
     "min_sample_n": (1, "unset: no minimum sample size is applied; a thesis with a sample is accepted and marked no_min_sample"),
     "proposal_ttl_hours": (1, "unset: plans never go stale; set: a plan older than this (from its as_of or the last still_valid recheck) is flagged stale"),
     "max_drafts_per_day": (1, "unset: no daily cap on new theses (a runaway loop is not stopped here)"),
-    "max_daily_cost_usd": (1, "unset: the waker wakes nothing (it enforces this cap on launches: launches today x wake_cost_cents must stay within it)"),
+    "max_daily_cost_usd": (1, "unset: the waker wakes nothing (it enforces this cap on every launch, person requests included: launches today x wake_cost_cents must stay within it)"),
     # the waker's (docs/analyst.md section 15): unset means the waker wakes nothing
     "debounce_seconds": (0, "unset: the waker wakes nothing; set: events are batched for this many seconds from the first one into one wake (0 = no batching)"),
-    "max_wakes_per_hour": (1, "unset: the waker wakes nothing; set: launches in the last hour are capped (a failed attempt counts)"),
-    "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: launches since 00:00 UTC are capped"),
+    "max_wakes_per_hour": (1, "unset: the waker wakes nothing; set: automatic launches in the last hour are capped (a failed attempt and a person request's launch both count toward the total, though a person request and its Counsel round are not refused by it)"),
+    "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: automatic launches since 00:00 UTC are capped (a person request's launch counts toward the total, though a person request and its Counsel round are not refused by it)"),
     "wake_cost_cents": (1, "unset: the waker wakes nothing; the person's estimate of one wake in US cents, charged to max_daily_cost_usd per launch"),
     # the thesis card's position size (card.py), shown to the person at display time only, never stored in a thesis: both unset = no size is shown
     "capital_for_sizing": (0, "legacy single capital (a number above 0), used only when no broker capital is set with `settings capital`; unset: the card shows no size without broker capital"),
@@ -60,8 +63,14 @@ SETTINGS = {
     "candidate_review_ttl_hours": (1, "unset: candidates never expire; set: a queued candidate not reviewed, and a linked draft not decided, within this many hours of its last move expires (`candidate expire-due`); it also applies to rows already queued with no stored expiry (existing rows), measured from their creation"),
     "vetted_idea_ttl_days": (1, "unset: a vetted idea never expires; set: it expires this many days after Counsel approved it; it also applies to ideas already vetted with no stored expiry (existing rows)"),
     "max_candidates_per_day": (1, "unset: no daily cap on queued candidates"),
-    "candidate_max_age_sessions": (1, "unset: no check, a radar run of any age is enqueued; set: `radar enqueue` refuses a run older than this many sessions (weekdays, holidays not subtracted)"),
+    "candidate_max_age_sessions": (1, "unset: no check, a radar run of any age is enqueued; set: `radar enqueue` refuses a run older than this many sessions (US trading sessions in New York time, weekends and market holidays skipped)"),
     "risk_per_trade_pct": (0, "optional fallback: the percent of capital risked down to the stop when no --risk-pct is given for the idea (above 0, at most 100); unset: the card shows no size unless the idea gives one"),
+    "max_ticker_lookups_per_day": (1, "unset: `analysts ticker lookup SYMBOL` is refused (no default); set: maximum one-time ticker lookups per UTC day"),
+    "earnings_picks_per_day": (1, "unset: earnings filter refuses (no default); set: total picks N per run (N//2 style A uptrend + N - N//2 style B beaten down)"),
+    "earnings_min_sessions": (1, "unset: earnings filter refuses (no default); set: minimum US trading sessions until the earnings report (e.g. 5)"),
+    "earnings_max_sessions": (1, "unset: earnings filter refuses (no default); set: maximum US trading sessions until the earnings report (e.g. 15)"),
+    "earnings_min_market_cap_usd": (0, "unset: earnings filter refuses (no default); set: minimum market cap in USD when known (e.g. 1000000000 for 1B; 0 disables)"),
+    "earnings_stage2_max_lookups": (0, "unset: earnings filter refuses (no default); set: max one-time stage-2 DataFeeder bar lookups per run (0 skips lookups)"),
 }
 # Settings that take any number (not only whole numbers): name -> (exclusive minimum, inclusive maximum or None)
 NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100)}
@@ -547,3 +556,86 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
 
     def list_reports(self, limit=50):
         return [dict(r) for r in self.db.execute("SELECT id, at, kind, title, author FROM reports ORDER BY id DESC LIMIT ?", (limit,))]
+
+    # ---- one-time ticker lookups (ticker.py) -------------------------------------------------------------------
+    def record_ticker_lookup(self, symbol, status, *, detail=""):
+        cur = self.db.execute(
+            "INSERT INTO ticker_lookups (symbol, at, status, detail) VALUES (?,?,?,?)",
+            (symbol, thesis.iso(self.clock.now()), status, detail or ""),
+        )
+        return cur.lastrowid
+
+    def ticker_lookups_since(self, since_iso):
+        return self.db.execute(
+            "SELECT COUNT(*) FROM ticker_lookups WHERE at >= ?",
+            (since_iso if isinstance(since_iso, str) else thesis.iso(since_iso),),
+        ).fetchone()[0]
+
+    # ---- earnings picks (earnings_picks.py) --------------------------------------------------------------------
+    def save_earnings_run(self, as_of, data_date, candidates, picks, summary):
+        """Append one filter run: every scored candidate, the picked ones with their rank and style. Nothing is ever replaced."""
+        picked = {p["symbol"]: p for p in picks}
+        with self._tx():
+            run_id = self.db.execute(
+                "INSERT INTO earnings_runs (as_of, data_date, created_at, summary_json) VALUES (?,?,?,?)",
+                (as_of, data_date, thesis.iso(self.clock.now()), json.dumps(summary, sort_keys=True)),
+            ).lastrowid
+            for c in candidates:
+                p = picked.get(c["symbol"], {})
+                details = {k: c.get(k) for k in ("metrics", "reasons_by_style", "timing", "estimate")}
+                self.db.execute(
+                    "INSERT INTO earnings_candidates (run_id, symbol, rank, style, score_a, score_b, report_date, "
+                    "sessions_to_report, market_cap, num_estimates, price, dollar_volume_20d, details_json) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (run_id, c["symbol"], p.get("rank"), p.get("style"), float(c["score_a"]), float(c["score_b"]),
+                     c["report_date"], int(c["sessions_to_report"]), c.get("market_cap"), c.get("num_estimates"),
+                     float(c["price"]), float(c["dollar_volume_20d"]), json.dumps(details, sort_keys=True)),
+                )
+        return run_id
+
+    def latest_earnings_run(self, as_of=None):
+        """The run of the newest as_of (the last one made for it), or None. A run for a past date never replaces a newer one."""
+        where, args = ("WHERE as_of = ?", (as_of,)) if as_of else ("", ())
+        row = self.db.execute(f"SELECT * FROM earnings_runs {where} ORDER BY as_of DESC, id DESC LIMIT 1", args).fetchone()
+        if row is None:
+            return None
+        return {"id": row["id"], "as_of": row["as_of"], "data_date": row["data_date"], "run_at": row["created_at"],
+                "summary": json.loads(row["summary_json"])}
+
+    def latest_earnings_picks(self, as_of=None):
+        """The picks of `latest_earnings_run` (none when that run picked none: older picks are never brought back)."""
+        run = self.latest_earnings_run(as_of)
+        if run is None:
+            return []
+        rows = self.db.execute(
+            "SELECT * FROM earnings_candidates WHERE run_id = ? AND rank IS NOT NULL ORDER BY rank", (run["id"],)
+        ).fetchall()
+        out = []
+        for r in rows:
+            details = json.loads(r["details_json"])
+            sym, style, rep = r["symbol"], r["style"], r["report_date"]
+            cmd = (
+                f"analysts idea submit 'Earnings run-up candidate {sym} "
+                f"({style}, report {rep})' --subject {sym}"
+            )
+            out.append({
+                "as_of": run["as_of"],
+                "data_date": run["data_date"],
+                "rank": r["rank"],
+                "symbol": sym,
+                "style": style,
+                "winning_score": r["score_a"] if style.startswith("A") else r["score_b"],
+                "score_a": r["score_a"],
+                "score_b": r["score_b"],
+                "report_date": rep,
+                "timing": details.get("timing"),
+                "sessions_to_report": r["sessions_to_report"],
+                "market_cap": r["market_cap"],
+                "num_estimates": r["num_estimates"],
+                "price": r["price"],
+                "dollar_volume_20d": r["dollar_volume_20d"],
+                "reasons": (details.get("reasons_by_style") or {}).get(style, []),
+                "metrics": details.get("metrics") or {},
+                "review_command": cmd,
+            })
+        return out

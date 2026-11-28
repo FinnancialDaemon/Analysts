@@ -10,9 +10,12 @@ Counsel's veto and the person's decision.
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from analysts.errors import ThesisError
+
+NY_TZ = ZoneInfo("America/New_York")
 
 SUBJECT_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -226,28 +229,132 @@ def _recommendation(problems, r):
     return out
 
 
+def _easter(year: int) -> date:
+    """Easter Sunday (Anonymous Gregorian algorithm)."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month, p = divmod(h + l - 7 * m + 114, 31)
+    return date(year, month, p + 1)
+
+
+def _nth_weekday(year: int, month: int, weekday: int, n: int) -> date:
+    first = date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + timedelta(days=offset + 7 * (n - 1))
+
+
+def _last_weekday(year: int, month: int, weekday: int) -> date:
+    nxt = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last = nxt - timedelta(days=1)
+    return last - timedelta(days=(last.weekday() - weekday) % 7)
+
+
+def _observed(d: date, *, skip_saturday: bool = False) -> date | None:
+    if d.weekday() == 5:
+        return None if skip_saturday else d - timedelta(days=1)
+    if d.weekday() == 6:
+        return d + timedelta(days=1)
+    return d
+
+
+_HOLIDAY_CACHE: dict[int, frozenset[date]] = {}
+
+
+def us_market_holidays(year: int) -> frozenset[date]:
+    """US equity market (NYSE/Nasdaq) regular holidays for `year`."""
+    cached = _HOLIDAY_CACHE.get(year)
+    if cached is not None:
+        return cached
+    days = {
+        _nth_weekday(year, 1, 0, 3),            # Martin Luther King Jr. Day (3rd Mon Jan)
+        _nth_weekday(year, 2, 0, 3),            # Washington's Birthday (3rd Mon Feb)
+        _easter(year) - timedelta(days=2),      # Good Friday
+        _last_weekday(year, 5, 0),              # Memorial Day (last Mon May)
+        _nth_weekday(year, 9, 0, 1),            # Labor Day (1st Mon Sep)
+        _nth_weekday(year, 11, 3, 4),           # Thanksgiving Day (4th Thu Nov)
+    }
+    # NYSE Rule 7.2: Saturday New Year's Day is not observed on the prior year's Dec 31
+    nyd = _observed(date(year, 1, 1), skip_saturday=True)
+    if nyd is not None:
+        days.add(nyd)
+    if year >= 2022:
+        jt = _observed(date(year, 6, 19))       # Juneteenth National Independence Day
+        if jt is not None:
+            days.add(jt)
+    for month, day in ((7, 4), (12, 25)):       # Independence Day, Christmas Day
+        obs = _observed(date(year, month, day))
+        if obs is not None:
+            days.add(obs)
+    res = frozenset(days)
+    _HOLIDAY_CACHE[year] = res
+    return res
+
+
+def is_trading_day(d: date) -> bool:
+    """True when `d` is a Monday-Friday US market trading session (not a weekend or NYSE/Nasdaq holiday)."""
+    return d.weekday() < 5 and d not in us_market_holidays(d.year)
+
+
+def ny_date(when: datetime | date | str) -> date:
+    """Calendar date in America/New_York for a datetime or ISO timestamp (a date or YYYY-MM-DD string stays that calendar date)."""
+    if isinstance(when, datetime):
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        return when.astimezone(NY_TZ).date()
+    if isinstance(when, date):
+        return when
+    s = str(when).strip()
+    if DATE_RE.match(s):
+        return date.fromisoformat(s)
+    dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(NY_TZ).date()
+
+
 def add_weekdays(day, n):
-    """About `n` sessions after `day`: Monday-Friday only; market holidays are NOT known here, so the result is approximate (it can be a day early)."""
+    """Advance `n` US trading sessions after `day` (Monday-Friday, skipping NYSE/Nasdaq holidays)."""
+    d = ny_date(day)
     while n > 0:
-        day += timedelta(days=1)
-        if day.weekday() < 5:
+        d += timedelta(days=1)
+        if is_trading_day(d):
             n -= 1
-    return day
+    return d
+
+
+def weekdays_between(first, last) -> int:
+    """US trading sessions strictly after `first` up to and including `last` (0 when first >= last)."""
+    d, end = ny_date(first), ny_date(last)
+    n = 0
+    while d < end:
+        d += timedelta(days=1)
+        if is_trading_day(d):
+            n += 1
+    return n
 
 
 def earnings_inside_window(as_of, report_date, entry_window_sessions, max_holding_days):
     """Does the report fall inside the plan's possible life? None when a needed field is missing or unreadable.
 
-    Conservative (the widest reading): the plan may live from the as_of date to the last possible entry (as_of + entry_window_sessions WEEKDAYS,
-    holidays ignored) plus max_holding_days CALENDAR days (the Registrar counts the holding days from the entry bar). A report on or before that
-    last day is inside; a report before the as_of date was already refused. No threshold: pure date arithmetic."""
+    Conservative (the widest reading): the plan may live from the New York as_of date to the last possible entry (as_of +
+    entry_window_sessions trading sessions, US market holidays skipped) plus max_holding_days CALENDAR days (the Registrar counts
+    the holding days from the entry bar). A report on or before that last day is inside; a report before the as_of date was
+    already refused. No threshold: pure date arithmetic."""
     if not (_is_int(entry_window_sessions) and _is_int(max_holding_days)) or not isinstance(report_date, str) or not DATE_RE.match(report_date):
         return None
     try:
         day = datetime.strptime(report_date, "%Y-%m-%d").date()
-    except ValueError:
+        base = ny_date(as_of)
+    except (ValueError, TypeError):
         return None
-    return day <= add_weekdays(as_of.date(), entry_window_sessions) + timedelta(days=max_holding_days)
+    return day <= add_weekdays(base, entry_window_sessions) + timedelta(days=max_holding_days)
 
 
 def _earnings(problems, e):
@@ -475,17 +582,18 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
     if "earnings" in content:
         out["earnings"] = _earnings(problems, content["earnings"])
         nrd = (out["earnings"] or {}).get("next_report_date")
-        # the NEXT report is on or after as_of; one day of slack for a market-time as_of that is a day behind its UTC date
-        if as_of is not None and isinstance(nrd, str) and DATE_RE.match(nrd) and nrd < (as_of - timedelta(days=1)).date().isoformat():
-            problems.append(f"earnings.next_report_date is before as_of ({nrd} < {as_of.date().isoformat()}): it must be the next report on or "
+        as_of_ny = ny_date(as_of).isoformat() if as_of is not None else None
+        # the NEXT report is on or after the New York as_of date (with one day of slack for a yesterday-dated as_of)
+        if as_of is not None and isinstance(nrd, str) and DATE_RE.match(nrd) and nrd < min(as_of_ny, (as_of - timedelta(days=1)).date().isoformat()):
+            problems.append(f"earnings.next_report_date is before as_of ({nrd} < {as_of_ny}): it must be the next report on or "
                             "after as_of (levels next_report_date), not the last one")
         claimed = (out["earnings"] or {}).get("inside_window")
         plan = out.get("plan") or {}
         if as_of is not None and isinstance(claimed, bool) and (out["earnings"] or {}).get("source") != "unknown":
             computed = earnings_inside_window(as_of, nrd, plan.get("entry_window_sessions"), plan.get("max_holding_days"))
             if computed is not None and computed != claimed:
-                problems.append(f"earnings.inside_window is {str(claimed).lower()} but next_report_date {nrd} against as_of {as_of.date().isoformat()}, "
-                                f"entry_window_sessions {plan['entry_window_sessions']} (weekdays) and max_holding_days {plan['max_holding_days']} (calendar "
+                problems.append(f"earnings.inside_window is {str(claimed).lower()} but next_report_date {nrd} against as_of {as_of_ny}, "
+                                f"entry_window_sessions {plan['entry_window_sessions']} (sessions) and max_holding_days {plan['max_holding_days']} (calendar "
                                 f"days) gives {str(computed).lower()}: fix it or set it to null (it is computed, not judged)")
 
     if "small_sample" in flags and content.get("confidence") == "high":

@@ -33,7 +33,7 @@ import sys
 from datetime import date, timedelta
 
 from analysts import news_intensity as ni
-from analysts import study
+from analysts import study, thesis
 from analysts.errors import AnalystsError
 from analysts.store import AnalystStore
 
@@ -766,7 +766,7 @@ def run_radar(instance, db, clock, *, as_of=None, version=None, actor="person"):
     prof = resolve(db, version) if version else require_active(db)
     cfg = prof["config"]
     explicit = _day("as_of", as_of)
-    today = clock.now().date().isoformat()
+    today = study._day("today", thesis.ny_date(clock.now()).isoformat())
     requested = explicit or today
     need = max(cfg["trend_averages"][1], cfg["windows"][1], cfg["breadth_average"]) + cfg["rotation_sessions"] + 5
     if cfg.get("news_intensity"):
@@ -956,7 +956,7 @@ def run_intensity_check(instance, db, clock, *, version=None, profile=None, hori
         raise AnalystsError(f"profile {prof['name']} v{prof['version']} has no news_intensity block; add one (`radar profile set`, or "
                             "`radar profile seed-example --news-intensity-example`) to run the pre-check")
     hs = _parse_horizons(horizons, cfg)
-    today = clock.now().date()
+    today = thesis.ny_date(clock.now())
     first = _day("from", start) or (today - timedelta(days=CHECK_DEFAULT_DAYS)).isoformat()
     block = cfg["news_intensity"]
     bars_start = (date.fromisoformat(first) - timedelta(days=int(block["baseline_sessions"] * 1.5) + 15)).isoformat()
@@ -1089,6 +1089,13 @@ def run(args, instance, clock, stdin, out, err):
             _emit(out, run_scoreboard(instance, db, clock, version=args.version, include_retro=args.include_retro))
         elif sub == "intensity-check":
             _emit(out, run_intensity_check(instance, db, clock, version=args.version, profile=args.profile, horizons=args.horizons, start=args.start))
+        elif sub == "earnings":
+            from analysts import earnings_picks
+            _emit(out, earnings_picks.run_earnings_filter(
+                instance, store, clock,
+                as_of=getattr(args, "as_of", None),
+                no_lookup=bool(getattr(args, "no_lookup", False)),
+            ))
         elif sub == "digest":
             shown = show_logged(db, version=args.version, as_of=args.as_of)
             sb, why = None, None

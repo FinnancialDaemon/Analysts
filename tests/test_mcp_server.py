@@ -407,3 +407,18 @@ def test_real_stdio_subprocess_serves_tools_end_to_end(tmp_path, monkeypatch, va
     assert TOKENS["newsfeeder"] not in news.content[0].text
     assert df.is_error and "not configured" in df.content[0].text
     assert _Fake.seen[0] == ("/v1/tickers/NVDA/news", f"Bearer {TOKENS['newsfeeder']}")
+
+
+def test_get_levels_default_today_uses_ny_date():
+    from datetime import datetime, timezone
+    late_ny = FakeClock(datetime(2026, 11, 26, 1, 48, 3, tzinfo=timezone.utc))
+    bars = {"bars": [{"ts": "2026-11-25T21:00:00Z", "open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "volume": 100.0}]}
+
+    def handler(request):
+        body = bars if "/v1/bars/" in request.url.path else {"code": "not_found"}
+        return httpx.Response(200 if "/v1/bars/" in request.url.path else 404, json=body)
+
+    server = mcp_server.build_server({"datafeeder": client_for("datafeeder", handler)}, clock=late_ny)
+    assert "future" in error(server, "get_levels", {"symbol": "AAA", "as_of": "2026-11-26"})
+    out = json.loads(text(call(server, "get_levels", {"symbol": "AAA", "as_of": "2026-11-25"})))
+    assert out["as_of"] == "2026-11-25" and out["partial_bar_risk"] is True

@@ -191,7 +191,7 @@ def test_the_mapping_table_covers_the_v2_fields():
 
 def test_no_lens_number_is_hardcoded_in_the_analyst_skill_or_the_calc_docs():
     docs = (Path(__file__).resolve().parents[1] / "docs" / "analyst.md").read_text()
-    section20 = docs.split("## 20. ")[1]
+    section20 = docs.split("## 20. ")[1].split("## 21. ")[0]
     for name, text in (("skill", read("analyst")), ("docs section 20", section20)):
         for pattern in (r"\b\d+(\.\d+)? ATR\b", r"at (most|least) \d", r"example:? \d", r"\d+ largest", r"\b(65|75)\b", r"\$\d", r"\b25 ?%", r"\b\d+ per sector"):
             assert not re.search(pattern, text), (name, pattern)

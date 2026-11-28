@@ -6,7 +6,7 @@ reviews; only code vets (Counsel approve) or drops; a clock is injected.
 import copy
 import json
 import sqlite3
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -260,6 +260,24 @@ def test_review_ttl_sets_the_expiry_when_set(store, clock):
     candidates.enqueue(store, clock)
     second = store.candidates()[1]
     assert second["review_expires_at"] == "2026-11-11T15:00:00Z"
+
+
+def test_enqueue_max_age_uses_ny_date_and_skips_holidays(store, clock):
+    store.set_setting("candidate_max_age_sessions", 1, actor="person")
+    # 2026-11-25T01:48:03Z is 2026-11-24 20:48 EST (1 session after 11-23)
+    clock._now = datetime(2026, 11, 25, 1, 48, 3, tzinfo=timezone.utc)
+    seed(store, clock, as_of="2026-11-23")
+    signals(store, TOP1)
+    assert candidates.enqueue(store, clock)["created"] == 1
+    store.review_candidate(1, verdict="drop", reason="r", actor="a")
+    # 2026-11-27 is 1 session after 2026-11-25 (Thanksgiving 11-26 skipped)
+    clock._now = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
+    seed(store, clock, as_of="2026-11-25")
+    assert candidates.enqueue(store, clock)["created"] == 1
+    store.review_candidate(2, verdict="drop", reason="r", actor="a")
+    seed(store, clock, as_of="2026-11-24")
+    out = candidates.enqueue(store, clock, as_of="2026-11-24")
+    assert out["created"] == 0 and "2 sessions" in " ".join(out["messages"])
 
 
 # ---- expiry --------------------------------------------------------------

@@ -1,5 +1,6 @@
 """Thesis format: strict schema, the guards that code can check, the lifecycle table."""
 import copy
+from datetime import date, datetime
 
 import pytest
 
@@ -452,3 +453,61 @@ def test_interpretation_and_assumptions_change_the_content_hash(valid):
     valid["assumptions"] = ["x"]
     c = thesis.content_hash(check(dict(valid)))
     assert len({base, a, b, c}) == 4
+
+
+# ---- New York trading-day calendar and date conversions --------------------------------------------------------------
+def test_us_market_holidays_and_is_trading_day():
+    expected_2026 = {
+        date(2026, 1, 1),    # New Year's Day
+        date(2026, 1, 19),   # MLK Jr. Day
+        date(2026, 2, 16),   # Presidents' Day
+        date(2026, 4, 3),    # Good Friday
+        date(2026, 5, 25),   # Memorial Day
+        date(2026, 6, 19),   # Juneteenth
+        date(2026, 7, 3),    # Independence Day (Sat 7/4 observed Fri)
+        date(2026, 9, 7),    # Labor Day
+        date(2026, 11, 26),  # Thanksgiving
+        date(2026, 12, 25),  # Christmas
+    }
+    assert thesis.us_market_holidays(2026) == expected_2026
+    assert date(2024, 3, 29) in thesis.us_market_holidays(2024)     # Good Friday
+    assert date(2025, 4, 18) in thesis.us_market_holidays(2025)
+    assert date(2027, 3, 26) in thesis.us_market_holidays(2027)
+    # NYSE Rule 7.2: Saturday New Year's Day is not observed on prior year's Dec 31
+    assert date(2021, 12, 31) not in thesis.us_market_holidays(2021)
+    assert thesis.is_trading_day(date(2021, 12, 31)) is True
+    assert date(2022, 1, 1) not in thesis.us_market_holidays(2022)
+    assert date(2023, 1, 2) in thesis.us_market_holidays(2023)      # Sun Jan 1 observed Mon
+    # Juneteenth starts 2022 and observes weekends
+    assert date(2021, 6, 18) not in thesis.us_market_holidays(2021)
+    assert thesis.is_trading_day(date(2021, 6, 18)) is True
+    assert date(2022, 6, 20) in thesis.us_market_holidays(2022)     # Sun Jun 19 observed Mon
+    assert date(2027, 6, 18) in thesis.us_market_holidays(2027)     # Sat Jun 19 observed Fri
+    # Independence Day & Christmas weekend observations
+    assert date(2021, 7, 5) in thesis.us_market_holidays(2021)      # Sun Jul 4 observed Mon
+    assert date(2021, 12, 24) in thesis.us_market_holidays(2021)    # Sat Dec 25 observed Fri
+    assert date(2022, 12, 26) in thesis.us_market_holidays(2022)    # Sun Dec 25 observed Mon
+    assert thesis.is_trading_day(date(2026, 11, 25)) is True
+    assert thesis.is_trading_day(date(2026, 11, 26)) is False
+    assert thesis.is_trading_day(date(2026, 11, 28)) is False       # Saturday
+    assert thesis.is_trading_day(date(2026, 11, 29)) is False       # Sunday
+
+
+def test_ny_date_resolves_evening_utc_to_new_york_date():
+    assert thesis.ny_date("2026-11-26T01:48:03Z") == date(2026, 11, 25)
+    assert thesis.ny_date(thesis.parse_time("2026-11-26T01:48:03Z")) == date(2026, 11, 25)
+    assert thesis.ny_date(datetime(2026, 7, 2, 3, 0, 0)) == date(2026, 7, 1)    # naive UTC in EDT
+    assert thesis.ny_date(date(2026, 11, 26)) == date(2026, 11, 26)
+    assert thesis.ny_date("2026-11-26") == date(2026, 11, 26)
+
+
+def test_add_weekdays_weekdays_between_and_earnings_window_skip_holidays():
+    assert thesis.add_weekdays("2026-11-26T01:48:03Z", 1) == date(2026, 11, 27)
+    assert thesis.add_weekdays("2026-11-25", 2) == date(2026, 11, 30)
+    assert thesis.weekdays_between("2026-11-25", "2026-11-26") == 0
+    assert thesis.weekdays_between("2026-11-25", "2026-11-26T01:48:03Z") == 0
+    assert thesis.weekdays_between("2026-11-25", "2026-11-27") == 1
+    as_of = thesis.parse_time("2026-11-26T01:48:03Z")
+    # NY date 2026-11-25 + 1 trading session = 2026-11-27 + 1 calendar day = 2026-11-28
+    assert thesis.earnings_inside_window(as_of, "2026-11-28", 1, 1) is True
+    assert thesis.earnings_inside_window(as_of, "2026-11-29", 1, 1) is False

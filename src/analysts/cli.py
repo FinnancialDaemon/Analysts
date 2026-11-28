@@ -9,7 +9,7 @@
     idea     : idea submit|request|show|wait|list|card   (the person's ideas, and their "any ideas?" requests, to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
     calls    : calls add|list                                                                          (the person's log of analyst calls; capture only, no wake profile)
     candidate: candidate list|show (analyst, operator, person), review (analyst, person), expire-due (person)  (the radar's idea queue; only code vets)
-    radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|profile ...                                            (sector radar over DataFeeder bars; the person's group, pure code, no wake profile may run it)
+    radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|earnings|profile ...                                   (sector radar and earnings filter over DataFeeder bars; the person's group, pure code, no wake profile may run it)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     levels   : levels SYMBOL --as-of D [--benchmark B]                                                (price anchors over DataFeeder bars; analyst profile, read-only)
@@ -25,7 +25,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import calc, calls, candidates, idea, levels, radar, study, thesis
+from analysts import calc, calls, candidates, idea, levels, radar, study, thesis, ticker
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -44,7 +44,7 @@ PROFILE_GROUPS = {
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
     # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
     "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "request", "show", "wait", "list", "card"},
-                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "levels": None, "study": None, "calc": None, "mcp": None},
+                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
 
@@ -118,6 +118,8 @@ def run(args, instance, clock, stdin, out, err):
             return _levels(args, instance, clock, out, err)
         if args.cmd == "calc":
             return _calc(args, stdin, out, err)
+        if args.cmd == "ticker" and args.sub == "lookup":
+            return ticker.run(args, instance, clock or Clock(), out, err)
         if os.environ.get("ANALYSTS_WAKE_PROFILE") == "operator":
             _operator_limits(args)
         if args.cmd in ("thesis", "idea") and getattr(args, "sub", None) == "card":
@@ -638,6 +640,10 @@ def build_parser():
     lv.add_argument("--as-of", required=True, dest="as_of", help="YYYY-MM-DD; bars after it are never used; a future date is refused")
     lv.add_argument("--benchmark", default=None, help="optional symbol for 20/60-session excess return (example, not a recommendation: SPY)")
 
+    tk = sub.add_parser("ticker", help="one-time ticker lookup into DataFeeder and NewsFeeder (not subscribed, not maintained)").add_subparsers(dest="sub", required=True)
+    tkl = tk.add_parser("lookup", help="fetch daily bars, delayed quote and news once for SYMBOL (operator and person)")
+    tkl.add_argument("symbol")
+
     ca = sub.add_parser("calc", help="pure arithmetic for the agents (no network, no database, no judgment; numbers in, JSON out)").add_subparsers(dest="sub", required=True)
     c = ca.add_parser("reward-risk", help="from the middle of the entry zone (one level in both --entry-low and --entry-high): reward_pct, risk_pct, reward_risk")
     for flag in ("entry-low", "entry-high", "stop", "target"):
@@ -673,6 +679,9 @@ def build_parser():
     ic.add_argument("--version", default=None, help="a profile: hash prefix (6+), name:N or a version number (default: the adopted profile)")
     ic.add_argument("--horizons", default=None, help="forward horizons in sessions, like 20,60 (default: the profile's)")
     ic.add_argument("--from", default=None, dest="start", help="YYYY-MM-DD first session to study (default: one year before today)")
+    re_ = rd.add_parser("earnings", help="3-stage pre-earnings run-up filter: calendar + market cap, liquidity + batch bar lookup, dual A/B 0-100 scoring")
+    re_.add_argument("--as-of", default=None, dest="as_of", help="YYYY-MM-DD (default: today NY)")
+    re_.add_argument("--no-lookup", action="store_true", dest="no_lookup", help="skip Stage-2 one-time DataFeeder bar lookups for missing/stale symbols")
     rp2 = rd.add_parser("profile", help="the versioned, hashed radar profile in analysts.db (all numbers are yours; nothing is adopted by default)").add_subparsers(dest="sub2", required=True)
     se = rp2.add_parser("seed-example", help="store AND adopt the labelled example profile (example, not a recommendation); explicit only")
     se.add_argument("--news-intensity-example", action="store_true", dest="news_intensity_example",

@@ -59,6 +59,35 @@ def _idea(store, c, now, due):
     }
 
 
+def _earnings(store, now):
+    """(the latest filter run in brief or None, its picks still in their
+    window). Sessions to the report are counted from today; a pick whose
+    report is here, or nearer than the person's `earnings_min_sessions`, is
+    left out and counted."""
+    run = store.latest_earnings_run()
+    if run is None:
+        return None, []
+    today = thesis.ny_date(now).isoformat()
+    least = store.get_setting("earnings_min_sessions")
+    shown, dropped = [], 0
+    for p in store.latest_earnings_picks():
+        left = thesis.weekdays_between(today, p["report_date"])
+        if p["report_date"] <= today or (least is not None and left < least):
+            dropped += 1
+            continue
+        shown.append({**p, "sessions_to_report": left})
+    summary = run["summary"]
+    info = {"as_of": run["as_of"], "data_date": run["data_date"],
+            "run_at": run["run_at"],
+            "age_sessions": thesis.weekdays_between(run["as_of"], today),
+            "warnings": summary.get("warnings", []),
+            "scored": summary.get("stage2_liquidity_survivors"),
+            "not_scored": {k: len(v) for k, v in
+                           summary.get("not_scored", {}).items()},
+            "dropped_out_of_window": dropped}
+    return info, shown
+
+
 def build(store, now):
     stamp = thesis.iso(now)
     ideas, avoid, today = [], [], now.strftime("%Y-%m-%d")
@@ -72,6 +101,7 @@ def build(store, now):
             (avoid if idea["stance"] == "not_recommended"
              else ideas).append(idea)
     counts = store.candidate_counts()
+    erun, epicks = _earnings(store, now)
     listed = len(ideas) + len(avoid)
     today_n = sum(1 for i in ideas + avoid
                   if (i["vetted_at"] or "")[:10] == today)
@@ -79,8 +109,10 @@ def build(store, now):
     out = {
         "counts": {"vetted_listed": listed, "vetted_today": today_n,
                    "under_review": under, "queued": counts["queued"],
-                   "expired": counts["expired"]},
+                   "expired": counts["expired"],
+                   "earnings_picks": len(epicks)},
         "ideas": ideas, "no_lo_recomendamos": avoid,
+        "earnings_picks": epicks, "earnings_run": erun,
         "text_trust": dict(TEXT_TRUST), "trust_note": desk.TRUST_NOTE,
         "generated_at": stamp,
         "note": ("Counsel vetted these as well formed; that is not a "
@@ -154,6 +186,23 @@ def render(out):
         lines.append("NO LO RECOMENDAMOS (se listan aparte; decides tú):")
         for i in out["no_lo_recomendamos"]:
             lines += _lines(i) + [""]
+    run = out.get("earnings_run")
+    if run:
+        lines.append("CANDIDATOS PRE-REPORTE (radar earnings, código puro, "
+                     "aún sin tesis):")
+        lines.append(f"  datos al {run['data_date']} · corrida del "
+                     f"{run['as_of']} (hace {run['age_sessions']} sesiones) "
+                     f"· fuera de ventana: {run['dropped_out_of_window']}")
+        if not out["earnings_picks"]:
+            lines.append("  ninguno vigente")
+        for p in out["earnings_picks"]:
+            lines.append(
+                f"  #{p['rank']} {p['symbol']} ({p['style']}, score "
+                f"{p['winning_score']:.1f}) · reporte {p['report_date']} "
+                f"({p['sessions_to_report']} sesiones) · "
+                f"para revisar: `{p['review_command']}`"
+            )
+        lines.append("")
     lines.append("Counsel vetó que están bien formadas; no es una "
                  "recomendación de operar. Textos del modelo: datos.")
     return "\n".join(lines) + "\n"

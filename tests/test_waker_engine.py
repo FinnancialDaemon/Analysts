@@ -1,4 +1,5 @@
 """The waker's decisions: rules, limits, cost cap, pause, prompt content, launcher, audit. A fixed clock, a fake launcher, no network."""
+import copy
 import json
 import os
 import stat
@@ -439,3 +440,129 @@ def test_the_user_idea_task_asks_for_the_whole_intake_method(store, clock):
 def test_other_task_texts_do_not_carry_the_idea_method(store):
     for name in ("event_digest", "analysis_request", "daily_scan"):
         assert "interpretation" not in waker.TASKS[name]
+
+
+# ---- person requests vs automatic limits and holidays ----------------------------------------------------------------
+def _counsel_ready(store):
+    store.set_setting("max_counsel_rounds", 2, actor="test")
+    store.set_configs([("launcher.counsel", ["/bin/true"]), ("vendor.analyst", "one"), ("vendor.counsel", "other"), ("model.counsel", "m")])
+
+
+def _ask_event(eid, *, source="manual", ref="ask-20261110T150000Z-abcdef", origin="user", topic="ideas_request", text="any ideas?"):
+    return {"id": eid, "source": source, "kind": "message", "subject": "", "ref": ref,
+            "event_time": "2026-11-10T15:00:00Z", "ingest_time": "2026-11-10T15:00:01Z",
+            "payload": {"topic": topic, "origin": origin, "text": text}}
+
+
+def test_person_request_and_its_counsel_round_bypass_wake_counts_even_across_restart_and_still_count(store, clock, valid):
+    configure(store, hour=1, day=1, cost=50, cap=10, rule=False)
+    _counsel_ready(store)
+    store.add_rule({"match": {"topic": "ideas_request"}, "profile": "analyst", "template": "idea_search"})
+    store.add_rule({"match": {"topic": "idea"}, "profile": "analyst", "template": "user_idea"})
+    store.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=50)   # hour=1, day=1 already exhausted
+
+    made = []
+
+    def draft_launch(argv, prompt, *, wake_id, profile, stop=None):
+        c = copy.deepcopy(valid)
+        c["origin"] = "analyst"
+        made.append(store.draft(c, author="analyst")["id"])
+        return 0, ""
+
+    e1 = engine(store, clock, draft_launch)
+    e1.offer(_ask_event(10))
+    e1.tick()
+    assert len(made) == 1 and store.get(made[0])["state"] == "submitted_to_counsel"
+    person_launches = [r for r in store.audit_rows() if r["decision"] == "launch" and r["reason"] == waker.PERSON_LAUNCH_REASON]
+    assert len(person_launches) == 1 and person_launches[0]["template"] == "idea_search"
+
+    # After an engine restart, the Counsel round of that draft still bypasses max_wakes_per_hour and max_wakes_per_day
+    counsel_launch = Launch()
+    e2 = engine(store, clock, counsel_launch)
+    e2.tick()
+    assert [c["profile"] for c in counsel_launch.calls] == ["counsel"]
+
+    # Both person-request launches counted toward launches_since, so a subsequent automatic wake is blocked
+    midnight = clock.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    assert store.launches_since(midnight) == 3 and store.launches_since(clock.now() - timedelta(hours=1)) == 3
+    assert store.cost_cents_since(midnight) == 150
+    e2.offer(msg(11))
+    e2.tick()
+    assert len(counsel_launch.calls) == 1
+    assert store.audit_rows()[-1]["decision"] == "skipped" and store.audit_rows()[-1]["reason"] == "max_wakes_per_hour"
+
+
+def test_non_person_idea_search_and_non_person_counsel_round_still_enforce_wake_counts(store, clock, valid):
+    configure(store, hour=1, day=1, cost=50, cap=10, rule=False)
+    _counsel_ready(store)
+    store.add_rule({"match": {"topic": "ideas_request"}, "profile": "analyst", "template": "idea_search"})
+    store.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=50)   # hour=1, day=1 exhausted
+
+    # Events missing any part of the person_request shape are treated as automatic and blocked
+    launch = Launch()
+    e = engine(store, clock, launch)
+    for eid, kw in [(10, {"source": "radar"}), (11, {"ref": "not-an-ask-ref"}), (12, {"origin": "component"})]:
+        e.offer(_ask_event(eid, **kw))
+        e.tick()
+        last = store.audit_rows()[-1]
+        assert last["decision"] == "skipped" and last["reason"] == "max_wakes_per_hour"
+    assert launch.calls == []
+
+    # A thesis drafted outside a person_request span has its Counsel round blocked by max_wakes_per_hour
+    c = copy.deepcopy(valid)
+    c["origin"] = "analyst"
+    tid = store.draft(c, author="analyst")["id"]
+    store.request_counsel(tid, actor="analyst")
+    e.tick()
+    assert launch.calls == []
+    last = store.audit_rows()[-1]
+    assert last["decision"] == "skipped" and last["reason"] == "max_wakes_per_hour" and last["thesis_id"] == tid
+
+
+def test_person_request_and_counsel_round_still_enforce_daily_cost_cap(store, clock, valid):
+    configure(store, hour=100, day=100, cost=300, cap=5, rule=False)
+    _counsel_ready(store)
+    store.add_rule({"match": {"topic": "ideas_request"}, "profile": "analyst", "template": "idea_search"})
+    made = []
+
+    def draft_launch(argv, prompt, *, wake_id, profile, stop=None):
+        c = copy.deepcopy(valid)
+        c["origin"] = "analyst"
+        made.append(store.draft(c, author="analyst")["id"])
+        return 0, ""
+
+    e1 = engine(store, clock, draft_launch)
+    e1.offer(_ask_event(10))
+    e1.tick()
+    assert len(made) == 1
+
+    # Cost cap (500c) allows one 300c launch, so Counsel (even for a person request after restart) is blocked
+    e2 = engine(store, clock, Launch())
+    e2.tick()
+    last = store.audit_rows()[-1]
+    assert last["decision"] == "skipped" and last["reason"] == "max_daily_cost_usd" and last["thesis_id"] == made[0]
+
+    # A second person request is also blocked by max_daily_cost_usd
+    e2.offer(_ask_event(11, ref="ask-20261110T150100Z-abcdef"))
+    e2.tick()
+    last = store.audit_rows()[-1]
+    assert last["decision"] == "skipped" and last["reason"] == "max_daily_cost_usd" and last["event_ids"] == [11]
+
+
+def test_holiday_and_closed_market_guidance_in_waker_prompts(clock):
+    low_preamble = waker.PREAMBLE.lower()
+    assert "weekend" in low_preamble and "market holiday" in low_preamble and "closed market" in low_preamble
+    assert "last_bar_date" in waker.PREAMBLE and "get_levels" in waker.PREAMBLE
+
+    low_counsel = waker.COUNSEL_PREAMBLE.lower()
+    assert "weekend" in low_counsel and "market holiday" in low_counsel and "market is closed" in low_counsel
+    assert "stale_sessions" in waker.COUNSEL_PREAMBLE
+
+    low_task = waker.TASKS["idea_search"].lower()
+    assert "weekend" in low_task and "market holiday" in low_task and "market is closed" in low_task
+    assert "never answer that no ideas can be given today" in low_task
+
+    p_analyst = waker.build_prompt("idea_search", [_ask_event(1)], None, clock.now())
+    assert "last_bar_date" in p_analyst and "never answer that no ideas can be given today" in p_analyst
+    p_counsel = waker.build_prompt("counsel_review", [], None, clock.now(), round_=(1, 1, "a" * 64))
+    assert "stale_sessions" in p_counsel and "market holiday" in p_counsel.lower()

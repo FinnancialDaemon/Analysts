@@ -143,11 +143,9 @@ def test_request_without_a_wake_rule_sends_nothing(run, clock, hub):
     assert data["person_command"] == "analysts waker rules add --topic ideas_request --profile analyst --template idea_search"
 
 
-@pytest.mark.parametrize("settings, paused, reason", [({"max_wakes_per_day": 0}, False, "max_wakes_per_day"), ({}, True, "paused")])
+@pytest.mark.parametrize("settings, paused, reason", [({"max_daily_cost_usd": 0}, False, "max_daily_cost_usd"), ({}, True, "paused")])
 def test_request_blocked_by_limits_or_pause_sends_nothing(run, clock, hub, settings, paused, reason):
-    s = opened(run, clock)
-    configure(s, rule=False)
-    s.add_rule(RULE)
+    s = ready(run, clock)
     for k, v in settings.items():
         s.db.execute("UPDATE settings SET value=? WHERE name=?", (json.dumps(v), k))
     if paused:
@@ -156,6 +154,57 @@ def test_request_blocked_by_limits_or_pause_sends_nothing(run, clock, hub, setti
     code, out, _ = run("idea", "request")
     data = json.loads(out)
     assert code == 1 and data["status"] == "blocked" and data["reason"] == reason and not hub.posts
+    if reason == "max_daily_cost_usd":
+        assert data["spent_today_usd"] == 0.0 and data["max_daily_cost_usd"] == 0
+        assert data["person_command"] == "analysts settings set max_daily_cost_usd N"
+
+
+def test_request_succeeds_when_hourly_and_daily_wake_counts_are_exhausted(run, clock, hub):
+    s = ready(run, clock, hour=1, day=1, cost=50, cap=5)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=50)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=50)
+    s.close()
+    code, out, _ = run("idea", "request", "any semis?")
+    data = json.loads(out)
+    assert code == 0 and data["status"] == "sent" and len(hub.posts) == 1
+    assert data["spent_today_usd"] == 1.0 and data["max_daily_cost_usd"] == 5
+
+    # even with zeroed wake-count settings, a person request still goes through
+    s2 = opened(run, clock)
+    for k in ("max_wakes_per_hour", "max_wakes_per_day"):
+        s2.db.execute("UPDATE settings SET value='0' WHERE name=?", (k,))
+    s2.close()
+    hub.events.clear()
+    code2, out2, _ = run("idea", "request", "zero caps")
+    data2 = json.loads(out2)
+    assert code2 == 0 and data2["status"] == "sent" and len(hub.posts) == 2
+    assert data2["spent_today_usd"] == 1.0 and data2["max_daily_cost_usd"] == 5
+
+
+def test_already_in_progress_returns_spending_and_cap(run, clock, hub):
+    s = ready(run, clock, cost=75, cap=5)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=75)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=75)
+    s.close()
+    first = json.loads(run("idea", "request")[1])["ref"]
+    put_on_hub(hub)
+    code, out, _ = run("idea", "request", "again")
+    data = json.loads(out)
+    assert code == 0 and data["status"] == "already_in_progress" and data["ref"] == first and len(hub.posts) == 1
+    assert data["spent_today_usd"] == 1.5 and data["max_daily_cost_usd"] == 5
+
+
+def test_request_blocked_by_cost_cap_reports_spending_and_command(run, clock, hub):
+    s = ready(run, clock, hour=100, day=100, cost=200, cap=5)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=200)
+    s.audit("launch", "attempt", profile="analyst", template="event_digest", cost_cents=200)
+    s.close()
+    code, out, _ = run("idea", "request")
+    data = json.loads(out)
+    assert code == 1 and not hub.posts
+    assert data["status"] == "blocked" and data["reason"] == "max_daily_cost_usd"
+    assert data["spent_today_usd"] == 4.0 and data["max_daily_cost_usd"] == 5
+    assert data["person_command"] == "analysts settings set max_daily_cost_usd N"
 
 
 def test_a_second_request_joins_the_one_in_progress(run, clock, hub):
@@ -226,18 +275,18 @@ def test_show_reports_nothing_found_with_the_reports(run, clock, hub):
 
 
 def test_show_reports_a_skipped_wake_and_a_stalled_counsel(run, clock, hub, valid):
-    s = ready(run, clock, day=1)
+    s = ready(run, clock, day=1, cost=300, cap=5)
     run("idea", "request")
     ref = put_on_hub(hub)
     launch = Drafting(s, [own(valid)])
     e = engine(s, clock, launch)
     e.offer(hub.events[-1])
     e.tick()
-    e.tick()                                                        # the Counsel round meets the daily limit
+    e.tick()                                                        # the Counsel round meets the daily cost cap
     s.close()
     data = json.loads(run("idea", "show", ref)[1])
     assert data["status"] == "done" and data["theses"][0]["counsel"] == "stalled"
-    assert data["theses"][0]["counsel_reason"] == "max_wakes_per_day"
+    assert data["theses"][0]["counsel_reason"] == "max_daily_cost_usd"
 
 
 def test_wait_returns_at_once_when_nothing_can_happen(run, clock, hub):
@@ -320,8 +369,9 @@ def test_operator_texts_agree_on_the_current_rules(path):
     text = (ROOT / path).read_text()
     assert 'idea request "' not in text and 'idea submit "' not in text and "idea request '" in text and "idea submit '" in text
     assert "single quotes" in text and "about 30 minutes" in text and "about 20 minutes" not in text
-    for word in ("no_rule", "rule_shadowed", "paused", "max_daily_cost_usd", "no_publish_token", "counsel_not_ready", "hub_unreadable",
-                 "counsel_stalled", "lost", "warning", "person_command"):
+    for word in ("no_rule", "rule_shadowed", "paused", "max_daily_cost_usd", "spent_today_usd", "no_publish_token", "counsel_not_ready",
+                 "hub_unreadable", "counsel_stalled", "lost", "warning", "person_command", "weekend", "market holiday", "closed market",
+                 "last_bar_date", "max_wakes_per_hour", "max_wakes_per_day"):
         assert word in text, word
 
 

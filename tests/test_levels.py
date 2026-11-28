@@ -8,7 +8,7 @@ import ast
 import inspect
 import math
 import statistics
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -468,3 +468,49 @@ def test_last_bar_dated_today_flags_partial_bar_risk_without_refusing():
     assert out2["partial_bar_risk"] is False
     assert not any("partial bar" in c for c in out2["caveats"])
     assert run(rows)["partial_bar_risk"] is False
+
+
+def test_thanksgiving_holiday_and_ny_date_staleness():
+    assert levels.weekdays_after("2026-11-25", "2026-11-26") == 0
+    assert levels.weekdays_after(
+        "2026-11-25", "2026-11-26T01:48:03Z") == 0
+    assert levels.weekdays_after("2026-11-25", "2026-11-27") == 1
+    assert levels.weekdays_after("2026-11-25", "2026-11-30") == 2
+    rows = mk([100.0] * 3, start=date(2026, 11, 23))  # Mon..Wed 11-25
+    tday = run(rows, as_of="2026-11-26")
+    assert tday["last_bar_date"] == "2026-11-25"
+    assert tday["stale_sessions"] == 0
+    assert not any("stale bars" in c for c in tday["caveats"])
+    fri = run(rows, as_of="2026-11-27")
+    assert fri["stale_sessions"] == 1
+    assert any("1 trading session(s)" in c for c in fri["caveats"])
+
+
+def test_levels_run_default_today_uses_ny_date(tmp_path, monkeypatch):
+    from analysts.clock import FakeClock
+    from analysts.config import get_instance
+
+    inst = get_instance("paper", tmp_path / "h")
+    late_ny = FakeClock(datetime(2026, 11, 26, 1, 48, 3,
+                                 tzinfo=timezone.utc))
+    with pytest.raises(AnalystsError, match="future"):
+        levels.run(inst, late_ny, symbol="AAA", as_of="2026-11-26",
+                   benchmark=None)
+    bars = {"bars": [{"ts": "2026-11-25T21:00:00Z", "open": 10.0,
+                      "high": 11.0, "low": 9.0, "close": 10.0,
+                      "volume": 100.0}]}
+    monkeypatch.setattr(study, "read_token", lambda p: "tok")
+
+    class FakeFeeder:
+        def __init__(self, url, tok):
+            pass
+
+        def get(self, path, query):
+            if path.startswith("/v1/bars/"):
+                return 200, bars
+            return 404, {"code": "not_found"}
+
+    monkeypatch.setattr(study, "Feeder", FakeFeeder)
+    out = levels.run(inst, late_ny, symbol="AAA", as_of="2026-11-25",
+                     benchmark=None)
+    assert out["partial_bar_risk"] is True

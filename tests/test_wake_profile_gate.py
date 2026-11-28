@@ -54,6 +54,7 @@ def test_the_analyst_profile_cannot_record_a_verdict(run, valid, monkeypatch):
 @pytest.mark.parametrize("argv", [
     ("operator", "stale"), ("filing", "pending"), ("settings", "show"), ("settings", "set", "max_counsel_rounds", "9"),
     ("waker", "status"), ("waker", "pause"), ("waker", "launcher", "set", "--", "x"), ("operator", "present", "1"),
+    ("ticker", "lookup", "AAPL"),
 ])
 def test_the_analyst_profile_has_no_other_groups(run, monkeypatch, argv):
     monkeypatch.setenv("ANALYSTS_WAKE_PROFILE", "analyst")
@@ -75,7 +76,7 @@ def test_the_analyst_profile_keeps_its_own_group(run, valid, monkeypatch):
 @pytest.mark.parametrize("argv", [
     ("thesis", "draft"), ("thesis", "revise", "1"), ("thesis", "request-counsel", "1"), ("thesis", "withdraw", "1", "--note", "x"),
     ("thesis", "shelve", "1", "--note", "x"), ("report", "save", "--kind", "k", "--title", "t"), ("operator", "stale"), ("settings", "show"),
-    ("filing", "pending"), ("waker", "status"),
+    ("filing", "pending"), ("waker", "status"), ("ticker", "lookup", "AAPL"),
 ])
 def test_the_counsel_profile_cannot_edit_a_thesis_or_use_other_groups(run, valid, monkeypatch, argv):
     t = submitted(run, valid)
@@ -147,6 +148,16 @@ def test_mcp_is_allowed_for_both_profiles_because_the_host_starts_it_as_a_child(
     assert cli.profile_allows("analyst", "mcp", None) and cli.profile_allows("counsel", "mcp", None)
     assert not cli.profile_allows("analyst", "counsel", "record") and not cli.profile_allows("counsel", "thesis", "draft")
     assert cli.profile_allows("counsel", "counsel", "record") and cli.profile_allows("analyst", "thesis", "request-counsel")
+    assert cli.profile_allows("operator", "ticker", "lookup")
+    assert not cli.profile_allows("analyst", "ticker", "lookup")
+    assert not cli.profile_allows("counsel", "ticker", "lookup")
+
+
+def test_operator_profile_allows_ticker_lookup_in_cli(run, monkeypatch):
+    monkeypatch.setenv("ANALYSTS_WAKE_PROFILE", "operator")
+    code, out, err = run("ticker", "lookup", "AAPL")
+    assert code == 1 and err == ""
+    assert json.loads(out)["reason"] == "unset:max_ticker_lookups_per_day"
 
 
 # ---- the person's commands for the Counsel runner --------------------------------------------------------------------

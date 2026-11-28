@@ -182,12 +182,8 @@ def vetted_due_at(c, days):
 
 
 def weekdays_between(first, last):
-    """Weekdays after `first` up to and including `last` (dates)."""
-    n, d = 0, first
-    while d < last:
-        d += timedelta(days=1)
-        n += d.weekday() < 5
-    return n
+    """US trading sessions after `first` up to and including `last`."""
+    return thesis.weekdays_between(first, last)
 
 
 def labelled_history(rows):
@@ -275,10 +271,10 @@ def enqueue(store, clock, *, as_of=None, version=None, actor="code",
     now = clock.now()
     if max_age is not None:
         age = weekdays_between(date.fromisoformat(m["as_of"]),
-                               now.date())
+                               thesis.ny_date(now))
         if age > max_age:
             msgs.append(f"{m['as_of']} is older than {max_age} sessions "
-                        f"({age} weekdays): nothing is enqueued")
+                        f"({age} sessions): nothing is enqueued")
             return out
     day = now.strftime("%Y-%m-%d")
     stamp = thesis.iso(now)

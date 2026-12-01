@@ -40,7 +40,9 @@ MAX_HOLDING_DAYS = 90
 INSTRUMENTS = ("stock", "etf")
 DIRECTIONS = ("long", "short")
 CONFIDENCE = ("low", "medium", "high")
-ORIGINS = ("analyst", "user")
+ORIGINS = ("analyst", "user", "earnings_filter")     # earnings_filter: a filter pick the person sent for review; code sets it (picks.py)
+# the origins of an idea the person sent: both need what a user idea needs
+PERSON_ORIGINS = {"user": "a user idea", "earnings_filter": "a filter pick"}
 EDGE = ("supported", "weak", "no_edge")
 SOURCES = ("datafeeder", "newsfeeder", "eventhub")
 METRICS = ("excess_return", "return")
@@ -553,15 +555,16 @@ def validate(content, *, now: datetime, min_sample_n=None) -> dict:
     trig = content.get("trigger")
     if isinstance(trig, dict) and trig.get("kind") == "analysis_request":
         problems.append("trigger.kind analysis_request cannot start a thesis: an analysis request produces a saved report (analysts report save), not a thesis")
-    if content["origin"] == "user":
+    what = PERSON_ORIGINS.get(content["origin"]) if isinstance(content["origin"], str) else None
+    if what:
         if not (isinstance(trig, dict) and trig.get("kind") == "idea"):
-            problems.append("a user idea needs trigger {kind: idea, ref: the hub event id}")
+            problems.append(f"{what} needs trigger {{kind: idea, ref: the hub event id}}")
         if "edge_assessment" not in content:
-            problems.append("a user idea needs edge_assessment (supported, weak or no_edge): analyse it neutrally; no edge is a valid answer")
+            problems.append(f"{what} needs edge_assessment (supported, weak or no_edge): analyse it neutrally; no edge is a valid answer")
         if "interpretation" not in content:
-            problems.append("a user idea needs interpretation: the idea restated as a testable claim, as you understood it")
+            problems.append(f"{what} needs interpretation: the idea restated as a testable claim, as you understood it")
         if "assumptions" not in content:
-            problems.append("a user idea needs assumptions: the list of readings and choices you made where the idea was ambiguous")
+            problems.append(f"{what} needs assumptions: the list of readings and choices you made where the idea was ambiguous")
     if isinstance(trig, dict) and trig.get("kind") == "candidate":
         ref = trig.get("ref")
         if not (isinstance(ref, str) and re.match(r"^[1-9][0-9]{0,8}\Z", ref)):

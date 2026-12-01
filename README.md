@@ -8,7 +8,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
 
 - Design, decisions, open questions: `docs/analyst.md`
 - Agent rules for this repo: `CLAUDE.md`
-- Skills: `skills/analyst/SKILL.md`, `skills/thesis/SKILL.md`, `skills/evaluar-idea/SKILL.md` (evaluate one of your ticker ideas end to end in an interactive session and show the card)
+- Skills: `skills/analyst/SKILL.md`, `skills/thesis/SKILL.md`, `skills/evaluar-idea/SKILL.md` (from an interactive session: send one of your ticker ideas for the waker's review, follow it and show the card)
 
 ## Install and test
 
@@ -30,6 +30,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts waker launcher set -- /path/to/launcher arg ...   # the prompt arrives on stdin; no default. Also: waker lens set FILE, waker pause|resume, waker audit
     analysts settings set debounce_seconds 60      # likewise max_wakes_per_hour, max_wakes_per_day, wake_cost_cents, max_daily_cost_usd: any unset = nothing wakes
     analysts idea submit "your idea" | --file F    # publishes it to EventHub (token <home>/secrets/eventhub-manual.token); prints the idea ID
+    analysts idea submit --pick SYMBOL             # sends a listed earnings-filter pick for review (no text of yours; its thesis gets origin earnings_filter)
     analysts idea show ID | idea list              # status, the thesis, Counsel's verdict; Counsel is queued by the waker for every user idea
     analysts thesis card ID [--version V]          # plain-text card in Spanish for you: ENTRAR / ESPERAR / NO ENTRAR, plan, risk/reward, earnings warning, Counsel
     analysts idea card ID                          # the same card for the latest thesis of one of your ideas

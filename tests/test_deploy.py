@@ -607,7 +607,8 @@ def test_template_has_exactly_the_two_placeholders():
 # ---- style ---------------------------------------------------------------
 def test_new_test_files_keep_lines_under_79_characters():
     for name in ("test_deploy.py", "deploy_support.py",
-                 "test_ticker_lookup.py", "test_earnings_picks.py"):
+                 "test_ticker_lookup.py", "test_earnings_picks.py",
+                 "test_earnings_decisions.py", "test_earnings_refresh.py"):
         text = (ROOT / "tests" / name).read_text().splitlines()
         for i, line in enumerate(text, 1):
             assert len(line) < 79, (name, i)

@@ -6,10 +6,11 @@
                                                                                          the person places any order by hand)
     registrar path : filing pending|confirm                                                            (copies the outbox to the Registrar, records receipts)
     person   : settings show|set|capital|capital-clear, waker, radar, filing (never allow-listed for an agent); thesis card, idea card (read-only; money only for the person)
-    idea     : idea submit|request|show|wait|list|card   (the person's ideas, and their "any ideas?" requests, to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
+    idea     : idea submit [--pick]|request|show|wait|list|card   (the person's ideas and chosen filter picks, and their "any ideas?" requests, to the hub; no wake profile; the operator profile may, but not with --file or --token-file)
     calls    : calls add|list                                                                          (the person's log of analyst calls; capture only, no wake profile)
     candidate: candidate list|show (analyst, operator, person), review (analyst, person), expire-due (person)  (the radar's idea queue; only code vets)
     radar    : radar run|show|scoreboard|digest|enqueue|intensity-check|earnings|profile ...                                   (sector radar and earnings filter over DataFeeder bars; the person's group, pure code, no wake profile may run it)
+    earnings : earnings refresh|wait   (collect both earnings calendars and run the filter in a detached worker; wait only reads; the person and the operator profile, which asks first)
     waker    : waker rules|launcher|lens|pause|resume|scan|audit|status|run|start|stop                  (the person's wake politics and the waker process;
                                                                                                         never allow-listed for an agent)
     levels   : levels SYMBOL --as-of D [--benchmark B]                                                (price anchors over DataFeeder bars; analyst profile, read-only)
@@ -25,7 +26,7 @@ import os
 import sys
 from pathlib import Path
 
-from analysts import calc, calls, candidates, idea, levels, radar, study, thesis, ticker
+from analysts import calc, calls, candidates, earnings_refresh, idea, levels, radar, study, thesis, ticker
 from analysts.clock import Clock
 from analysts.config import SERVICE_PORTS, get_instance
 from analysts.errors import AnalystsError, ThesisError
@@ -44,7 +45,7 @@ PROFILE_GROUPS = {
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
     # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
     "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "request", "show", "wait", "list", "card"},
-                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "levels": None, "study": None, "calc": None, "mcp": None},
+                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "earnings": {"refresh", "wait"}, "levels": None, "study": None, "calc": None, "mcp": None},
 }
 
 
@@ -120,6 +121,8 @@ def run(args, instance, clock, stdin, out, err):
             return _calc(args, stdin, out, err)
         if args.cmd == "ticker" and args.sub == "lookup":
             return ticker.run(args, instance, clock or Clock(), out, err)
+        if args.cmd == "earnings":
+            return earnings_refresh.run(args, instance, clock or Clock(), out, err)
         if os.environ.get("ANALYSTS_WAKE_PROFILE") == "operator":
             _operator_limits(args)
         if args.cmd in ("thesis", "idea") and getattr(args, "sub", None) == "card":
@@ -183,7 +186,9 @@ def _dispatch(args, store, stdin, out):
         return 0
     if cmd == "thesis":
         if sub == "draft":
-            _emit(out, store.draft(_read_json(args, stdin), author=who))
+            # inside an Analyst wake the store holds a filter pick's wake to its pick; ANALYSTS_WAKE_ID is the waker's label, like the profile
+            wake = os.environ.get("ANALYSTS_WAKE_ID") if os.environ.get("ANALYSTS_WAKE_PROFILE") == "analyst" else None
+            _emit(out, store.draft(_read_json(args, stdin), author=who, wake_id=wake))
         elif sub == "revise":
             _emit(out, store.revise(args.id, _read_json(args, stdin), author=who))
         elif sub == "request-counsel":
@@ -471,8 +476,9 @@ def build_parser():
     s.add_parser("capital-clear", help="remove one broker's capital").add_argument("broker")
 
     ia = sub.add_parser("idea", help="the person's ideas: submit to the hub, show the result (no wake profile; the Operator's Claude Code session may, without --file/--token-file)").add_subparsers(dest="sub", required=True)
-    isub = ia.add_parser("submit", help="send an idea (text or --file) to EventHub; prints the idea ID")
+    isub = ia.add_parser("submit", help="send an idea (text or --file), or a filter pick (--pick SYMBOL), to EventHub; prints the idea ID")
     isub.add_argument("text", nargs="?", default=None)
+    isub.add_argument("--pick", default=None, metavar="SYMBOL", help="send a listed pick of the latest earnings run for review (origin earnings_filter, set by code); takes no text, --file or --subject")
     isub.add_argument("--file", default=None, help="read the idea from a file (saved as a note, up to 20000 characters)")
     isub.add_argument("--subject", default=None, help="a ticker or short label")
     isub.add_argument("--token-file", default=None, help="publish-scope token (default: <home>/secrets/eventhub-manual.token)")
@@ -643,6 +649,12 @@ def build_parser():
     tk = sub.add_parser("ticker", help="one-time ticker lookup into DataFeeder and NewsFeeder (not subscribed, not maintained)").add_subparsers(dest="sub", required=True)
     tkl = tk.add_parser("lookup", help="fetch daily bars, delayed quote and news once for SYMBOL (operator and person)")
     tkl.add_argument("symbol")
+
+    eg = sub.add_parser("earnings", help="refresh the pre-earnings picks: both calendars, then the filter (operator, after asking, and person)").add_subparsers(dest="sub", required=True)
+    eg.add_parser("refresh", help="start a refresh and print its ref (it takes minutes; DataFeeder is stopped and started again; no flags)")
+    egw = eg.add_parser("wait", help="read-only: wait until that refresh is over or the timeout")
+    egw.add_argument("ref")
+    egw.add_argument("--timeout", type=int, default=earnings_refresh.DEFAULT_WAIT_S, help="seconds to wait (0 to 590, default 100)")
 
     ca = sub.add_parser("calc", help="pure arithmetic for the agents (no network, no database, no judgment; numbers in, JSON out)").add_subparsers(dest="sub", required=True)
     c = ca.add_parser("reward-risk", help="from the middle of the entry zone (one level in both --entry-low and --entry-high): reward_pct, risk_pct, reward_risk")

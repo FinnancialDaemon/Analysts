@@ -36,8 +36,11 @@ Window read: the CALENDAR_DAYS calendar days ending at as_of. Measures
   earnings         DataFeeder GET /v1/earnings from as_of-120d to
                    as_of+120d: the next report date (first on or after
                    as_of) and the last one (latest before as_of) are
-                   computed here, not taken from the server; any
-                   failure is status unknown, never an error
+                   computed here, not taken from the server; a date the
+                   latest calendar collection did not confirm is still
+                   given, labelled (next_confirmed, last_confirmed), with
+                   the new date when known (next_moved_to, last_moved_to);
+                   any failure is status unknown, never an error
 A field is null when there are too few bars. A bar without high or low
 uses its close for them, and a caveat says how many did.
 
@@ -90,7 +93,7 @@ def validate(*, symbol, as_of, benchmark, today):
     day = study._day("as_of", as_of)
     if day > today:
         raise AnalystsError(
-            f"as_of {day} is in the future (today is {today} UTC)")
+            f"as_of {day} is in the future (today is {today} in New York)")
     bench = None
     if benchmark not in (None, ""):
         bench = study._symbol("benchmark", benchmark)
@@ -267,31 +270,58 @@ def _timing(v):
     return v if isinstance(v, str) and v in TIMINGS else None
 
 
+def _day(v):
+    """The date at the start of the text `v`, or None."""
+    if not isinstance(v, str) or not study.DATE_RE.match(v[:10]):
+        return None
+    try:
+        date.fromisoformat(v[:10])
+    except ValueError:
+        return None
+    return v[:10]
+
+
+def _confirmed(pair):
+    """False only when the feeder says so; None without a report."""
+    return None if pair is None else pair[1].get("confirmed") is not False
+
+
+def _moved_to(pair):
+    return None if pair is None else _day(pair[1].get("moved_to"))
+
+
 def select_earnings(items, as_of):
-    """Next (first report_date >= as_of) and last (< as_of) reports."""
+    """Next (first report_date >= as_of) and last (< as_of) reports, whether
+    or not the latest calendar collection confirmed them (`*_confirmed`).
+    `next_moved_to`: the next report's new date; when it has none, the
+    earliest date from as_of on that another report was moved to and that
+    comes before it (DataFeeder's rule, as of `as_of`)."""
     dated = []
     for it in items:
-        rd = it.get("report_date") if isinstance(it, dict) else None
-        if not isinstance(rd, str) or not study.DATE_RE.match(rd[:10]):
-            continue
-        try:
-            date.fromisoformat(rd[:10])
-        except ValueError:
-            continue
-        dated.append((rd[:10], it))
+        rd = _day(it.get("report_date")) if isinstance(it, dict) else None
+        if rd:
+            dated.append((rd, it))
     nxt = sorted((x for x in dated if x[0] >= as_of), key=lambda x: x[0])
     past = sorted((x for x in dated if x[0] < as_of), key=lambda x: x[0])
     n = nxt[0] if nxt else None
     p = past[-1] if past else None
     fetched = n[1].get("fetched_at") if n else None
+    moved = _moved_to(n)
+    if moved is None:
+        ahead = [m for m in map(_moved_to, dated)
+                 if m and m >= as_of and (n is None or m < n[0])]
+        moved = min(ahead, default=None)
     return {"status": "ok", "source": SOURCE, "items_read": len(items),
             "next_report_date": n[0] if n else None,
             "timing": _timing(n[1].get("timing")) if n else None,
             "next_fetched_at": fetched if isinstance(fetched, str)
             and study.DATE_RE.match(fetched[:10]) else None,
             "weekdays_to_next": weekdays_after(as_of, n[0]) if n else None,
+            "next_confirmed": _confirmed(n), "next_moved_to": moved,
             "last_report_date": p[0] if p else None,
-            "last_timing": _timing(p[1].get("timing")) if p else None}
+            "last_timing": _timing(p[1].get("timing")) if p else None,
+            "last_confirmed": _confirmed(p),
+            "last_moved_to": _moved_to(p)}
 
 
 def fetch_earnings(get, symbol, as_of):
@@ -325,6 +355,20 @@ def earnings_caveats(e, as_of):
     if e["next_report_date"] is None:
         out.append(f"no report on or after as_of within {EARNINGS_DAYS} "
                    "days is stored; that is not the same as no report")
+    if e.get("next_confirmed") is False:
+        out.append(f"the next report date {e['next_report_date']} is NOT "
+                   "CONFIRMED: the latest calendar collection did not "
+                   "confirm it (moved or cancelled); say so in risks")
+    if e.get("next_moved_to"):
+        out.append(f"a report was moved to {e['next_moved_to']} (not "
+                   "confirmed): check the plan's window against that date "
+                   "too and name it in risks")
+    if e.get("last_confirmed") is False:
+        new = e.get("last_moved_to")
+        out.append(f"the last report date {e['last_report_date']} is NOT "
+                   "CONFIRMED (moved or cancelled"
+                   + (f"; moved to {new}" if new else "")
+                   + "): that report may not have happened then")
     fa = e.get("next_fetched_at")
     if fa and fa[:10] > as_of:
         out.append(f"the next report date was fetched on {fa[:10]}, after "
@@ -336,7 +380,7 @@ def earnings_caveats(e, as_of):
 def compute(rows, *, symbol, as_of, bench_rows=None, benchmark=None,
             relative_reason=None, earnings=None, notes=(), today=None):
     """rows, bench_rows: parsed bars, oldest first. Numbers only.
-    today: UTC YYYY-MM-DD; a last bar dated today may be partial."""
+    today: New York date YYYY-MM-DD; a last bar dated today may be partial."""
     rows = [r for r in rows if r["date"] <= as_of]
     if not rows:
         raise study.NoBars(f"no bars for {symbol} on or before {as_of}")
@@ -386,8 +430,9 @@ def _caveats(out, rows, open_missing, notes):
     if out["partial_bar_risk"]:
         c.append(f"partial bar risk: the last bar "
                  f"({out['last_bar_date']}) is "
-                 "dated today (UTC) and may be an incomplete session; its "
-                 "close, ATR, SMA and swing figures may still change")
+                 "dated today (New York) and may be an incomplete "
+                 "session; its close, ATR, SMA and swing figures may "
+                 "still change")
     if out["stale_sessions"]:
         c.append(f"stale bars: the last bar ({out['last_bar_date']}) is "
                  f"{out['stale_sessions']} trading session(s) before as_of "

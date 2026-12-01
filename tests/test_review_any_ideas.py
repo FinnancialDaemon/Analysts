@@ -322,7 +322,8 @@ def test_wait_on_an_idea_finishes_when_counsel_is_stalled(run, clock, hub, valid
     s = ready(run, clock, day=1)
     s.add_rule({"match": {"topic": "idea"}, "profile": "analyst", "template": "user_idea"})
     ref = "idea-20261110T150000Z-abcdef"
-    hub.events.append({**ask_event(9, ref=ref), "payload": {"topic": "idea", "origin": "user", "text": "x"}})
+    # an automatic idea (not the person's publish token): what the person submits is not refused by the counts (tests/test_person_ideas.py)
+    hub.events.append({**ask_event(9, ref=ref), "source": "cron", "payload": {"topic": "idea", "origin": "user", "text": "x"}})
     e = engine(s, clock, Drafting(s, [idea_thesis(copy.deepcopy(valid), ref="event:9")]))
     e.offer(hub.events[-1])
     e.tick()

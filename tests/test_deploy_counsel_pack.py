@@ -236,6 +236,25 @@ def test_pack_computes_rr_from_midpoint_and_stop_in_atr14():
     assert "authoritative" in text and "atr_14" in text and "reward_risk_mid" in text and "NOT the check figures" in text
 
 
+def test_the_pack_keeps_the_not_confirmed_labels_and_checks_the_new_date():
+    earnings = {"status": "ok", "next_report_date": "2027-03-01", "next_confirmed": False, "next_moved_to": "2026-12-04",
+                "last_report_date": "2026-09-01", "last_confirmed": True, "last_moved_to": None}
+    pack = cr.build_pack(two_level_content(), _fetch_dates(["2026-11-20"]), lambda s, a: {**LEVELS, "earnings": earnings}, calc=fake_calc)
+    assert {k: pack["earnings"][k] for k in earnings} == earnings
+    c = pack["computed"]
+    assert c["earnings_inside_window"] is False and c["earnings_moved_to_inside_window"] is True
+    assert "next_confirmed" in cr.render_pack(pack)
+    plain = cr.build_pack(two_level_content(), _fetch_dates(["2026-11-20"]), lambda s, a: LEVELS, calc=fake_calc)
+    assert "earnings_moved_to_inside_window" not in plain["computed"]
+
+
+@pytest.mark.parametrize("path", ["agents/analyst.md", "agents/counsel.md", "agents/counsel_notools.md", "skills/analyst/SKILL.md",
+                                  "skills/thesis/SKILL.md", "skills/evaluar-idea/SKILL.md", "docs/analyst.md"])
+def test_the_texts_say_what_to_do_with_a_date_not_confirmed(path):
+    text = (Path(__file__).parents[1] / path).read_text()
+    assert "next_confirmed" in text and "next_moved_to" in text
+
+
 def test_pack_rr_none_with_reason_when_calc_fails_or_no_levels():
     def boom(*a):
         raise ValueError("refused")

@@ -35,7 +35,7 @@ def test_frontmatter_matches_the_directory():
 def test_every_command_in_the_skill_parses():
     parser = cli.build_parser()
     found = commands(SKILL.read_text())
-    assert len(found) >= 8
+    assert len(found) >= 5
     for line in found:
         argv = [a.replace("ID", "1") for a in shlex.split(line)]
         parser.parse_args(argv)
@@ -43,19 +43,26 @@ def test_every_command_in_the_skill_parses():
 
 def test_the_skill_names_the_whole_path():
     text = SKILL.read_text()
-    for part in ("analysts levels", "analysts study event-return",
-                 "newsfeeder_get_ticker_news", "analysts thesis draft --file",
-                 "analysts thesis request-counsel", "analysts thesis card",
-                 "analysts idea submit", "analysts idea card", "get_levels",
-                 "recommendation", "earnings", "wait_for", "avoid"):
+    for part in ("analysts idea submit", "analysts idea submit --pick", "analysts idea show", "analysts idea wait", "analysts idea card",
+                 "counsel_not_ready", "send_again", "recommendation", "earnings", "wait_for", "avoid"):
         assert part in text, part
 
 
-def test_the_skill_runs_no_other_roles_commands():
-    groups = {shlex.split(c)[0] for c in commands(SKILL.read_text())}
-    assert groups <= {"idea", "levels", "study", "thesis", "calc", "waker"}
+def test_the_session_never_writes_a_thesis_of_what_the_waker_reviews():
+    """The user's decision (2026-11-30): the session stops when `idea submit` refuses. An accepted submission is always reviewed by the waker, so a
+    thesis written in the session would be paid for a second time: the skill offers no such path."""
     text = SKILL.read_text()
-    assert {c for c in commands(text) if c.startswith("waker")} == {"waker rules list"}
+    run = {tuple(shlex.split(c)[:2]) for c in commands(text)}
+    assert run <= {("idea", "submit"), ("idea", "show"), ("idea", "wait"), ("idea", "card")}
+    for gone in ("thesis draft", "thesis request-counsel", "analysts levels", "analysts study", "sesión interactiva el `trigger`"):
+        assert gone not in text, gone
+    flat = " ".join(text.split())
+    assert "No redactes la tesis" in flat and "para" in flat
+
+
+def test_the_skill_runs_no_other_roles_commands():
+    text = SKILL.read_text()
+    assert {shlex.split(c)[0] for c in commands(text)} == {"idea"}
     assert "settings set" not in text and "counsel record" not in text
 
 

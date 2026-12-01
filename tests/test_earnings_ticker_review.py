@@ -11,7 +11,7 @@ import pytest
 
 from analysts import cli, earnings_picks, feeders, ideas, thesis, ticker, waker
 from analysts.store import AnalystStore
-from test_earnings_picks import (AS_OF, FAKE_PATHS, cal_row,
+from test_earnings_picks import (AS_OF, FAKE_PATHS, cal_row, clock,
                                  configure_settings, inst, make_bars,
                                  make_feeder)
 from test_ticker_lookup import df_ok_json, nf_ok_json, run_ticker, set_cap
@@ -19,7 +19,7 @@ from test_waker_engine import Launch, configure, msg
 
 pytestmark = pytest.mark.unit
 
-__all__ = ["inst"]
+__all__ = ["clock", "inst"]
 
 
 @pytest.fixture
@@ -155,16 +155,17 @@ def test_a_three_session_price_jump_in_atr_units_is_penalised():
     for k, add in ((-3, 2.0), (-2, 4.0), (-1, 6.0)):
         for f in ("open", "high", "low", "close"):
             jumped[k][f] += add
-    a_calm, _, m_calm, _ = earnings_picks.score_candidate(calm, spy())
-    a_jump, _, m_jump, why = earnings_picks.score_candidate(jumped, spy())
-    assert m_calm["move_3d_atr"] < earnings_picks.JUMP_ATR
-    assert m_jump["move_3d_atr"] > earnings_picks.JUMP_ATR
+    a_calm, _, m_calm, _ = earnings_picks.score_candidate(calm, spy(), 2.5)
+    a_jump, _, m_jump, why = earnings_picks.score_candidate(jumped, spy(),
+                                                            2.5)
+    assert m_calm["move_3d_atr"] < 2.5
+    assert m_jump["move_3d_atr"] > 2.5
     assert any("jump penalty" in r for r in why[earnings_picks.STYLE_A])
     assert a_jump < a_calm
 
 
 def test_a_measure_without_enough_history_is_absent_not_guessed():
-    _, _, m, why = earnings_picks.score_candidate(make_bars(55), spy())
+    _, _, m, why = earnings_picks.score_candidate(make_bars(55), spy(), 2)
     assert m["pct_from_sma_200"] is None and m["excess_60_pp"] is None
     assert "n/a" in " ".join(why[earnings_picks.STYLE_A])
 
@@ -313,7 +314,8 @@ def test_skill_tells_the_operator_what_is_fresh_and_when_to_refetch():
                  "deploy/operator_workspace/CLAUDE.md"):
         text = (root / name).read_text()
         assert "age_sessions" in text and "lookup_in_progress" in text
-        assert "stale_sessions" in text and "analysts radar earnings" in text
+        assert "stale_sessions" in text
+        assert "analysts earnings refresh" in text
 
 
 def test_ticker_and_cli_use_the_same_lock(inst):

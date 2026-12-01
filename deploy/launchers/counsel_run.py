@@ -91,7 +91,8 @@ ATR_N = 20
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LEVEL_TYPES = ("price_above", "price_below", "close_above", "close_below")
 PCT_TYPES = {"pct_move_up": 1, "pct_move_down": -1}
-EARN_KEYS = ("status", "reason", "next_report_date", "timing", "weekdays_to_next", "last_report_date", "last_timing")
+EARN_KEYS = ("status", "reason", "next_report_date", "next_confirmed", "next_moved_to", "timing", "weekdays_to_next", "last_report_date",
+             "last_confirmed", "last_moved_to", "last_timing")
 
 
 def norm_asof(v):
@@ -366,6 +367,10 @@ def computed_figures(content, last, levels, as_of_date, calc):
     e = levels.get("earnings") if isinstance(levels, dict) else None
     nrd = e.get("next_report_date") if isinstance(e, dict) else None
     out["earnings_inside_window"] = earnings_inside_window(as_of_date, nrd, plan.get("entry_window_sessions"), plan.get("max_holding_days"))
+    moved = e.get("next_moved_to") if isinstance(e, dict) else None
+    if moved:       # a report moved to a date nothing has confirmed
+        out["earnings_moved_to_inside_window"] = earnings_inside_window(as_of_date, moved, plan.get("entry_window_sessions"),
+                                                                       plan.get("max_holding_days"))
     out["earnings_window_rule"] = "report <= as_of (NY date) + entry_window_sessions trading sessions (US holidays skipped) + max_holding_days calendar days (widest reading)"
     return out
 

@@ -331,7 +331,7 @@ def test_brief_and_plan_are_in_the_operator_group_and_not_in_other_profiles():
 
 # ---- the operator profile (O7): its group, in the CLI; the workspace settings are checked when the folder exists -------------------
 OPERATOR_GROUP = {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "idea": {"submit", "request", "show", "wait", "list", "card"}, "candidate": {"list", "show"},
-                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "levels": None, "study": None, "calc": None, "mcp": None}
+                  "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "earnings": {"refresh", "wait"}, "levels": None, "study": None, "calc": None, "mcp": None}
 
 
 def test_the_operator_profile_group_is_exactly_this():
@@ -526,7 +526,7 @@ COPY = ROOT / "agents" / "operator-settings.json"
 def _check_settings(cfg):
     allow, deny, ask = cfg["permissions"]["allow"], cfg["permissions"]["deny"], cfg["permissions"]["ask"]
     # these stay a human prompt in the workspace even though the profile allows them
-    for cmd in ("operator present", "operator decide", "operator plan", "operator recheck", "operator expire", "idea submit"):
+    for cmd in ("operator present", "operator decide", "operator plan", "operator recheck", "operator expire", "idea submit", "earnings refresh"):
         assert f"Bash(analysts {cmd} *)" in ask and f"Bash(analysts {cmd} *)" not in allow, cmd
     shells = {a[len("Bash(analysts "):-len(" *)")] for a in allow + ask if a.startswith("Bash(analysts ") and a.endswith(" *)")}
     expected = set()
@@ -647,8 +647,8 @@ def test_operator_skill_new_rules():
 
 def test_evaluar_idea_skill_new_rules():
     t = " ".join((ROOT / "skills" / "evaluar-idea" / "SKILL.md").read_text().split())
-    for part in ("thesis card ID --no-money", "analysts operator plan", "analysts calc reward-risk --entry-low L", "analysts waker rules list",
-                 "~/.analysts/lens.md", "Todavía no lo recomendamos: sólo si <wait_for>"):
+    for part in ("idea card idea-20261120T150000Z-a1b2c3 --no-money", "analysts operator plan",
+                 "Todavía no lo recomendamos: sólo si <wait_for>"):
         assert part in t, part
     assert "--risk-pct" not in t and "|objetivo - entrada|" not in t
 

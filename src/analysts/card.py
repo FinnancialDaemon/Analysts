@@ -20,7 +20,7 @@ import math
 import re
 import textwrap
 
-from analysts import calc, idea, thesis
+from analysts import calc, idea, thesis, waker
 from analysts.errors import AnalystsError, StoreError, ThesisError
 from analysts.store import AnalystStore
 
@@ -55,7 +55,8 @@ EDGE = {"supported": "con respaldo", "weak": "débil",
 CONFIDENCE = {"low": "baja", "medium": "media", "high": "alta"}
 DIRECTIONS = {"long": "LARGO (compra)", "short": "CORTO (venta en corto)"}
 INSTRUMENTS = {"stock": "acción", "etf": "ETF"}
-ORIGINS = {"analyst": "idea del Analista", "user": "tu idea"}
+ORIGINS = {"analyst": "idea del Analista", "user": "tu idea",
+           "earnings_filter": "pick del filtro pre-reporte"}
 FLAGS = {
     "delayed": "datos con retraso",
     "unofficial": "datos no oficiales",
@@ -525,14 +526,15 @@ def idea_thesis_id(store, instance, ref):
     """The latest thesis linked to an idea ID or a hub event id."""
     m = EVENT_REF_RE.match(ref)
     if m:
-        refs = {ref, m.group(1), f"event:{m.group(1)}"}
+        refs = waker.trigger_forms([m.group(1)])
     elif idea.REF_RE.match(ref):
-        refs = idea._trigger_refs(ref, _hub_event_id(instance, ref))
+        found = _hub_event_id(instance, ref)
+        refs = waker.trigger_forms([] if found is None else [found], [ref])
     else:
         raise AnalystsError("not an idea ID (idea-YYYYMMDDTHHMMSSZ-xxxxxx) "
                             "or a hub event id")
     linked = [s for s, c in idea._idea_theses(store)
-              if c["trigger"].get("ref") in refs]
+              if waker.names_event(c["trigger"].get("ref"), refs)]
     if not linked:
         raise AnalystsError(f"no thesis is linked to {ref} yet "
                             f"(see: analysts idea show {ref})")

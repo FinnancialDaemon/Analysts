@@ -317,6 +317,68 @@ def test_earnings_fetched_after_as_of_is_flagged():
                for c in levels.earnings_caveats(e, "2026-09-01"))
 
 
+# ---- dates the latest calendar collection did not confirm ----------------
+def row(day, confirmed=True, moved_to=None):
+    return {"report_date": day, "confirmed": confirmed, "moved_to": moved_to}
+
+
+LABELS = ("next_report_date", "next_confirmed", "next_moved_to",
+          "last_report_date", "last_confirmed", "last_moved_to")
+
+
+def labelled(items, as_of="2026-11-10"):
+    e = levels.select_earnings(items, as_of)
+    return e, [e[k] for k in LABELS], levels.earnings_caveats(e, as_of)
+
+
+def test_confirmed_report_dates_say_so_without_a_caveat():
+    _, got, caveats = labelled([row("2026-10-29"), row("2026-12-01")])
+    assert got == ["2026-12-01", True, None, "2026-10-29", True, None]
+    assert not any("confirmed" in c.lower() for c in caveats)
+
+
+def test_a_reply_without_the_fields_counts_as_confirmed():
+    got = labelled([{"report_date": "2026-12-01"}])[1]
+    assert got == ["2026-12-01", True, None, None, None, None]
+
+
+def test_an_unconfirmed_next_date_is_still_shown_and_labelled():
+    e, got, caveats = labelled([row("2026-12-01", False)])
+    assert got[:3] == ["2026-12-01", False, None]
+    assert e["weekdays_to_next"] > 0
+    (c,) = [x for x in caveats if "NOT CONFIRMED" in x]
+    assert "2026-12-01" in c
+
+
+def test_a_moved_next_date_comes_with_the_new_one():
+    _, got, caveats = labelled([row("2026-12-01", False, "2027-04-20")])
+    assert got[:3] == ["2026-12-01", False, "2027-04-20"]
+    assert any("moved to 2027-04-20" in c and "risks" in c for c in caveats)
+
+
+def test_a_new_date_known_after_the_old_one_passed_is_not_lost():
+    _, got, caveats = labelled([row("2026-11-05", False, "2026-12-15")])
+    assert got == [None, None, "2026-12-15", "2026-11-05", False,
+                   "2026-12-15"]
+    assert any("moved to 2026-12-15" in c for c in caveats)
+    assert any("2026-11-05" in c and "NOT CONFIRMED" in c for c in caveats)
+
+
+def test_a_moved_date_counts_only_before_the_next_stored_report():
+    rows = [row("2026-11-05", False, "2026-12-15"), row("2027-02-01")]
+    assert labelled(rows)[1][:3] == ["2027-02-01", True, "2026-12-15"]
+    rows = [row("2026-11-05", False, "2027-02-15"), row("2027-02-01")]
+    assert labelled(rows)[1][2] is None
+    rows = [row("2026-10-05", False, "2026-11-02"), row("2027-02-01")]
+    assert labelled(rows)[1][2] is None         # that date is behind too
+
+
+def test_an_unreadable_new_date_is_dropped():
+    for odd in ("buy now", "2026-02-30", 20261201):
+        got = labelled([row("2026-12-01", False, odd)])[1]
+        assert got[:3] == ["2026-12-01", False, None]
+
+
 # ---- look-ahead --------------------------------------------------------
 def _series(n=300):
     closes = [100 + 10 * math.sin(i / 7) + i * 0.1 for i in range(n)]

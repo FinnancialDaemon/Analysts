@@ -2,7 +2,7 @@
 
 What lives here: draft theses with their plans (every version kept), the lifecycle log, Counsel's verdicts bound to the content
 hash they judged, Operator rechecks, reports, the person's settings, and the filing OUTBOX. What does NOT: orders, fills,
-positions, prices, news, tokens. The permanent record is the Registrar's: every frozen version (with its origin, analyst or user),
+positions, prices, news, tokens. The permanent record is the Registrar's: every frozen version (with its origin: analyst, user or earnings_filter),
 Counsel's verdict (dissent included) and every lifecycle move are queued in the outbox automatically and copied by the audited
 Registrar path (`filing` commands); the Registrar shadow-tracks each filed thesis as a simulated order and registers the real
 orders the person reports. Nothing here chooses what is tracked, and nothing here records an order.
@@ -21,6 +21,8 @@ from pathlib import Path
 
 from analysts import calls, candidates, thesis
 from analysts.errors import StoreError, ThesisError
+from analysts.picks import ORIGIN as PICK_ORIGIN, PICK_APPEND_ONLY, PICK_SCHEMA, PickStoreMixin, review_command
+from analysts.waker import names_event
 from analysts.waker_store import WAKER_APPEND_ONLY, WAKER_SCHEMA, WakerStoreMixin, migrate_waker
 
 SCHEMA = """
@@ -42,19 +44,20 @@ CREATE TABLE IF NOT EXISTS settings_history (id INTEGER PRIMARY KEY AUTOINCREMEN
 CREATE TABLE IF NOT EXISTS ticker_lookups (id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL, at TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS earnings_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, as_of TEXT NOT NULL, data_date TEXT NOT NULL, created_at TEXT NOT NULL, summary_json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS earnings_candidates (run_id INTEGER NOT NULL REFERENCES earnings_runs(id), symbol TEXT NOT NULL, rank INTEGER, style TEXT, score_a REAL NOT NULL, score_b REAL NOT NULL, report_date TEXT NOT NULL, sessions_to_report INTEGER NOT NULL, market_cap REAL, num_estimates INTEGER, price REAL NOT NULL, dollar_volume_20d REAL NOT NULL, details_json TEXT NOT NULL, PRIMARY KEY (run_id, symbol));
+CREATE TABLE IF NOT EXISTS earnings_refresh_log (id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL, event TEXT NOT NULL CHECK (event IN ('start','finish')), at TEXT NOT NULL, status TEXT NOT NULL, detail_json TEXT NOT NULL, UNIQUE (ref, event));
 """
-APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + calls.APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history", "ticker_lookups", "earnings_runs", "earnings_candidates")
+APPEND_ONLY = WAKER_APPEND_ONLY + candidates.APPEND_ONLY + calls.APPEND_ONLY + PICK_APPEND_ONLY + ("theses", "versions", "transitions", "verdicts", "rechecks", "outbox", "filing_receipts", "meta", "reports", "settings_history", "ticker_lookups", "earnings_runs", "earnings_candidates", "earnings_refresh_log")
 # Settings are the person's politics: no default is adopted. name -> (minimum, what an unset value means)
 SETTINGS = {
     "max_counsel_rounds": (1, "unset: after a dispute the Analyst cannot revise or ask again; it can only shelve or withdraw (the user chose 2)"),
     "min_sample_n": (1, "unset: no minimum sample size is applied; a thesis with a sample is accepted and marked no_min_sample"),
     "proposal_ttl_hours": (1, "unset: plans never go stale; set: a plan older than this (from its as_of or the last still_valid recheck) is flagged stale"),
-    "max_drafts_per_day": (1, "unset: no daily cap on new theses (a runaway loop is not stopped here)"),
+    "max_drafts_per_day": (1, "unset: no daily cap on new theses (a runaway loop is not stopped here); set: caps the new theses per UTC day; the one thesis of each idea or filter pick the person submitted (origin user or earnings_filter) is never counted or refused by it"),
     "max_daily_cost_usd": (1, "unset: the waker wakes nothing (it enforces this cap on every launch, person requests included: launches today x wake_cost_cents must stay within it)"),
     # the waker's (docs/analyst.md section 15): unset means the waker wakes nothing
     "debounce_seconds": (0, "unset: the waker wakes nothing; set: events are batched for this many seconds from the first one into one wake (0 = no batching)"),
-    "max_wakes_per_hour": (1, "unset: the waker wakes nothing; set: automatic launches in the last hour are capped (a failed attempt and a person request's launch both count toward the total, though a person request and its Counsel round are not refused by it)"),
-    "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: automatic launches since 00:00 UTC are capped (a person request's launch counts toward the total, though a person request and its Counsel round are not refused by it)"),
+    "max_wakes_per_hour": (1, "unset: the waker wakes nothing; set: automatic launches in the last hour are capped (a failed attempt and the launch of what the person sent both count toward the total, though a person request, a submitted idea or pick, and their Counsel rounds are not refused by it)"),
+    "max_wakes_per_day": (1, "unset: the waker wakes nothing; set: automatic launches since 00:00 UTC are capped (the launch of what the person sent counts toward the total, though a person request, a submitted idea or pick, and their Counsel rounds are not refused by it)"),
     "wake_cost_cents": (1, "unset: the waker wakes nothing; the person's estimate of one wake in US cents, charged to max_daily_cost_usd per launch"),
     # the thesis card's position size (card.py), shown to the person at display time only, never stored in a thesis: both unset = no size is shown
     "capital_for_sizing": (0, "legacy single capital (a number above 0), used only when no broker capital is set with `settings capital`; unset: the card shows no size without broker capital"),
@@ -71,9 +74,12 @@ SETTINGS = {
     "earnings_max_sessions": (1, "unset: earnings filter refuses (no default); set: maximum US trading sessions until the earnings report (e.g. 15)"),
     "earnings_min_market_cap_usd": (0, "unset: earnings filter refuses (no default); set: minimum market cap in USD when known (e.g. 1000000000 for 1B; 0 disables)"),
     "earnings_stage2_max_lookups": (0, "unset: earnings filter refuses (no default); set: max one-time stage-2 DataFeeder bar lookups per run (0 skips lookups)"),
+    "earnings_min_price_usd": (0, "unset: earnings filter refuses (no default); set: lowest closing price in USD a candidate may have, whole dollars (e.g. 5; 0 disables)"),
+    "earnings_min_dollar_volume_usd": (0, "unset: earnings filter refuses (no default); set: lowest 20-session average traded amount a day in USD (e.g. 20000000; 0 disables)"),
+    "earnings_max_jump_atr": (0, "unset: earnings filter refuses (no default); set: a style A candidate that rose more than this many ATR14 over the last 3 sessions is penalised (a number above 0, e.g. 2)"),
 }
 # Settings that take any number (not only whole numbers): name -> (exclusive minimum, inclusive maximum or None)
-NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100)}
+NUMBER_SETTINGS = {"capital_for_sizing": (0, None), "risk_per_trade_pct": (0, 100), "earnings_max_jump_atr": (0, None)}
 JSON_SETTINGS = ("candidate_signals",)
 BROKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_. -]{0,39}\Z")
 CURRENCY_RE = re.compile(r"^[A-Z]{3}\Z")
@@ -115,7 +121,7 @@ def _guard_triggers():
 REDACTED_NOTE = "[redacted: operator note]"
 
 
-class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
+class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin, PickStoreMixin):
     def __init__(self, path, clock, *, readonly=False):
         self.path = Path(path)
         self.clock = clock
@@ -134,6 +140,7 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
             self.db.executescript(WAKER_SCHEMA)
             self.db.executescript(candidates.CANDIDATE_SCHEMA)
             self.db.executescript(calls.SCHEMA)
+            self.db.executescript(PICK_SCHEMA)
             candidates.migrate(self.db)
             migrate_waker(self.db)
             self.db.executescript(_guard_triggers())
@@ -299,23 +306,41 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
         if row:
             raise StoreError(f"this exact content was already disputed by Counsel (thesis {row['thesis_id']} version {row['version']}): change it, do not resubmit it")
 
-    def draft(self, content, *, author):
-        content = self._validate(content)
+    def _counted_drafts(self, day):
+        """Theses first drafted on `day` (UTC) that `max_drafts_per_day` counts: all but the one thesis of each submission of the person's."""
+        return self.db.execute("SELECT count(*) FROM theses WHERE substr(created_at,1,10)=? AND id NOT IN (SELECT thesis_id FROM submission_theses)",
+                               (day,)).fetchone()[0]
+
+    def draft(self, content, *, author, wake_id=None):
+        """`wake_id`: the waker's id of the Analyst wake that writes this draft (picks.py decides what such a wake may claim)."""
+        content = self._validate(self.draft_origin(content, wake_id))
         cap = self.get_setting("max_drafts_per_day")
         now = self.clock.now()
-        if cap is not None:
-            day = now.strftime("%Y-%m-%d")
-            n = self.db.execute("SELECT count(*) FROM theses WHERE substr(created_at,1,10)=?", (day,)).fetchone()[0]
-            if n >= cap:
-                raise StoreError(f"max_drafts_per_day ({cap}) reached for {day}")
+        day = now.strftime("%Y-%m-%d")
         h = thesis.content_hash(content)
         self._refuse_vetoed(h)
         stamp = thesis.iso(now)
-        with self._tx():
+        with self._tx():                                  # the checks and the insert are one transaction
+            key = None
+            if content["origin"] != "analyst":
+                trig = content.get("trigger")
+                ref = trig.get("ref") if isinstance(trig, dict) and trig.get("kind") == "idea" else None
+                pick = self.idea_pick(ref) if content["origin"] == PICK_ORIGIN else None
+                key = pick["ref"] if pick else self.submission_of(ref, wake_id)
+            taken = None if key is None else self.submission_thesis(key)
+            if taken is not None:
+                if content["origin"] == PICK_ORIGIN:
+                    raise StoreError(f"the filter pick {content['subject']} already has thesis {taken} (one thesis per pick): revise it instead")
+                key = None
+            if cap is not None and key is None and self._counted_drafts(day) >= cap:
+                again = "" if taken is None else f"; this submission already has thesis {taken}: revise it instead"
+                raise StoreError(f"max_drafts_per_day ({cap}) reached for {day}{again}")
             cur = self.db.execute("INSERT INTO theses (subject, created_at, created_by) VALUES (?,?,?)", (content["subject"], stamp, author))
             tid = cur.lastrowid
             self.db.execute("INSERT INTO versions (thesis_id, version, content, content_hash, author, created_at) VALUES (?,?,?,?,?,?)",
                             (tid, 1, json.dumps(content, sort_keys=True), h, author, stamp))
+            if key is not None:
+                self.record_submission_thesis(key, tid)
             self._log(tid, None, "draft", "analyst", author, 1, h)
         return self._summary(tid)
 
@@ -330,12 +355,12 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
             limit = self.get_setting("max_counsel_rounds")
             if limit is None or self._rounds(thesis_id) >= limit:
                 raise StoreError(f"max_counsel_rounds is {'not set' if limit is None else f'reached ({limit})'}: the thesis can only be shelved or withdrawn")
-        content = self._validate(content)
+        first = json.loads(self.db.execute("SELECT content FROM versions WHERE thesis_id=? AND version=1", (thesis_id,)).fetchone()["content"])
+        content = self._validate(self.revision_origin(content, first))
         if content["subject"] != self.db.execute("SELECT subject FROM theses WHERE id=?", (thesis_id,)).fetchone()["subject"]:
             raise StoreError("a revision cannot change the subject; draft a new thesis")
-        first = json.loads(self.db.execute("SELECT content FROM versions WHERE thesis_id=? AND version=1", (thesis_id,)).fetchone()["content"])
         if content["origin"] != first["origin"]:
-            raise StoreError("a revision cannot change the origin (analyst or user)")
+            raise StoreError("a revision cannot change the origin (analyst, user or earnings_filter)")
         latest = self._latest(thesis_id)
         h = thesis.content_hash(content)
         self._refuse_vetoed(h)
@@ -353,7 +378,7 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
         for r in self.db.execute("SELECT t.id, v.content FROM theses t JOIN versions v ON v.thesis_id=t.id AND v.version=1 "
                                  "WHERE t.created_at>=? ORDER BY t.id", (since,)):
             trig = json.loads(r["content"]).get("trigger")
-            if isinstance(trig, dict) and trig.get("kind") == "idea" and trig.get("ref") in refs and self._state(r["id"]) == "draft":
+            if isinstance(trig, dict) and trig.get("kind") == "idea" and names_event(trig.get("ref"), refs) and self._state(r["id"]) == "draft":
                 out.append(r["id"])
         return out
 
@@ -571,6 +596,23 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
             (since_iso if isinstance(since_iso, str) else thesis.iso(since_iso),),
         ).fetchone()[0]
 
+    # ---- earnings refreshes (earnings_refresh.py) --------------------------------------------------------------
+    def record_earnings_refresh(self, ref, event, status, detail):
+        """Append the `start` or the `finish` of one refresh (one of each per ref)."""
+        self.db.execute("INSERT INTO earnings_refresh_log (ref, event, at, status, detail_json) VALUES (?,?,?,?,?)",
+                        (ref, event, thesis.iso(self.clock.now()), status, json.dumps(detail, sort_keys=True)))
+
+    def earnings_refresh(self, ref):
+        """{event: {at, status, detail}} of one refresh; {} when unknown."""
+        rows = self.db.execute("SELECT event, at, status, detail_json FROM earnings_refresh_log WHERE ref=?", (ref,)).fetchall()
+        return {r["event"]: {"at": r["at"], "status": r["status"], "detail": json.loads(r["detail_json"])} for r in rows}
+
+    def open_earnings_refreshes(self):
+        """(ref, start detail) of the refreshes started and not finished, newest first (a dead worker's stays here)."""
+        rows = self.db.execute("SELECT ref, detail_json FROM earnings_refresh_log s WHERE event='start' AND NOT EXISTS "
+                               "(SELECT 1 FROM earnings_refresh_log f WHERE f.ref=s.ref AND f.event='finish') ORDER BY id DESC").fetchall()
+        return [(r["ref"], json.loads(r["detail_json"])) for r in rows]
+
     # ---- earnings picks (earnings_picks.py) --------------------------------------------------------------------
     def save_earnings_run(self, as_of, data_date, candidates, picks, summary):
         """Append one filter run: every scored candidate, the picked ones with their rank and style. Nothing is ever replaced."""
@@ -614,10 +656,6 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
         for r in rows:
             details = json.loads(r["details_json"])
             sym, style, rep = r["symbol"], r["style"], r["report_date"]
-            cmd = (
-                f"analysts idea submit 'Earnings run-up candidate {sym} "
-                f"({style}, report {rep})' --subject {sym}"
-            )
             out.append({
                 "as_of": run["as_of"],
                 "data_date": run["data_date"],
@@ -636,6 +674,6 @@ class AnalystStore(candidates.CandidateStoreMixin, WakerStoreMixin):
                 "dollar_volume_20d": r["dollar_volume_20d"],
                 "reasons": (details.get("reasons_by_style") or {}).get(style, []),
                 "metrics": details.get("metrics") or {},
-                "review_command": cmd,
+                "review_command": review_command(sym),
             })
         return out

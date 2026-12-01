@@ -30,6 +30,7 @@
       "Bash(analysts thesis show)",
       "Bash(analysts thesis show *)",
       "Bash(analysts ticker lookup *)",
+      "Bash(analysts earnings wait *)",
       "Bash(analysts levels)",
       "Bash(analysts levels *)",
       "Bash(analysts study)",
@@ -63,6 +64,8 @@
       "Bash(analysts operator expire *)",
       "Bash(analysts idea submit)",
       "Bash(analysts idea submit *)",
+      "Bash(analysts earnings refresh)",
+      "Bash(analysts earnings refresh *)",
       "Bash(registrar order report)",
       "Bash(registrar order report *)"
     ],

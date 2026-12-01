@@ -63,7 +63,7 @@ Earlier verdicts are for earlier versions: check whether each earlier concern is
 - `recommendation`: `{"action": "enter" | "wait" | "avoid", "reason", "wait_for"}`. `enter`: the entry conditions are expected to be met within `entry_window_sessions`. `wait`: act only if the named condition (`wait_for`)
   happens first. `avoid`: the Analyst advises against acting; still a valid thesis, filed and shadow-tracked. A user idea the Analyst would not trade must be `avoid`, never a softened `enter`.
 - `earnings`: `{"next_report_date", "inside_window", "source"}`. The date is the NEXT report (on or after `as_of`), never the last one. `inside_window` stored in the thesis is the Analyst's claim: the pack's
-  `earnings_inside_window` is computed by the host (report on or before `as_of` + `entry_window_sessions` weekdays + `max_holding_days` calendar days, the widest reading); a mismatch is a concern. Source `unknown` must be said in `risks`.
+  `earnings_inside_window` is computed by the host (report on or before `as_of` + `entry_window_sessions` weekdays + `max_holding_days` calendar days, the widest reading); a mismatch is a concern. Source `unknown` must be said in `risks`. The pack's earnings may say `next_confirmed` false (the date is not confirmed: moved or cancelled) or `next_moved_to` (a new date, not confirmed either; `earnings_moved_to_inside_window` is the host's window check of it): `risks` must name it, and ignoring a new date inside the window is a MAJOR concern.
 - Neither carries a size: sizing is never stored in a thesis, and you never suggest one.
 
 # The verdict

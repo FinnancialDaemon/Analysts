@@ -23,6 +23,7 @@ class FakeHub:
 
     def __init__(self):
         self.posts, self.gets, self.events = [], [], []
+        self.keep = False                      # True: what is posted and stored is then listed, as the real hub does
         self.post_answer = (200, {"stored": 1, "duplicates": 0, "unwatched": 0})
         hub = self
 
@@ -40,6 +41,10 @@ class FakeHub:
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
                 hub.posts.append((self.path, self.headers.get("Authorization"), json.loads(self.rfile.read(n))))
+                if hub.keep and hub.post_answer[0] == 200 and hub.post_answer[1].get("stored"):
+                    fact = hub.posts[-1][2]
+                    last = max([e["id"] for e in hub.events], default=0)
+                    hub.events.append({**fact, "id": last + 1, "source": "manual", "ingest_time": fact["event_time"]})
                 self._send(*hub.post_answer)
 
             def do_GET(self):
@@ -76,7 +81,20 @@ def run(tmp_path, clock):
     for name in ("eventhub-manual.token", "eventhub.token"):
         (sec / name).write_text(TOKEN + "\n")
         (sec / name).chmod(0o600)
+    ready_waker(r)
     return r
+
+
+def ready_waker(r):
+    """A waker the person has set up: `idea submit` sends nothing the waker would skip."""
+    for name, value in (("debounce_seconds", 0), ("max_wakes_per_hour", 100), ("max_wakes_per_day", 100), ("wake_cost_cents", 1),
+                        ("max_daily_cost_usd", 1000)):
+        assert r("settings", "set", name, str(value))[0] == 0
+    assert r("waker", "launcher", "set", "--", "/bin/true")[0] == 0
+    assert r("waker", "launcher", "set", "--profile", "counsel", "--", "/bin/true")[0] == 0      # `idea submit` sends nothing Counsel cannot judge
+    assert r("waker", "identity", "set", "--profile", "analyst", "--vendor", "anthropic", "--model", "a")[0] == 0
+    assert r("waker", "identity", "set", "--profile", "counsel", "--vendor", "google", "--model", "m")[0] == 0
+    assert r("waker", "rules", "add", "--topic", "idea", "--profile", "analyst", "--template", "user_idea")[0] == 0
 
 
 def ref_of(out):
@@ -260,8 +278,9 @@ def test_show_queued_then_analysing_then_each_thesis_state(run, hub, valid):
     # the waker audit names the event: analysing
     from analysts.store import AnalystStore
     s = AnalystStore(run.instance.db_path, run.clock)
-    s.audit("ignored", "no_rule;count=2", event_ids=[7])          # an ignored summary does not count
-    assert show(run, ref)[1]["status"] == "queued"
+    s.audit("ignored", "no_rule;count=2", event_ids=[3, 9])       # no rule matched it: it will never be reviewed
+    d = show(run, ref)[1]
+    assert d["status"] == "skipped" and "no wake rule" in d["waker_reason"]
     s.audit("launch", "ok", profile="analyst", event_ids=[7])
     s.close()
     assert show(run, ref)[1]["status"] == "analysing"

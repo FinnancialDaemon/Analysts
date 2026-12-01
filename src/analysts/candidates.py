@@ -524,7 +524,7 @@ class CandidateStoreMixin:
             "SELECT content FROM versions WHERE thesis_id = ? AND "
             "version = 1", (thesis_id,)).fetchone()["content"])
         want = {"kind": "candidate", "ref": str(c["id"])}
-        if first.get("origin") == "user" or first.get("trigger") != want:
+        if first.get("origin") != "analyst" or first.get("trigger") != want:
             raise StoreError(
                 f"thesis {thesis_id} does not declare candidate "
                 f"{c['id']}: its first version needs origin analyst and "

@@ -14,7 +14,7 @@ Guards:
 - Refuses (`status: "busy"`, `reason: "wake_in_progress"`) while an
   Analyst or Counsel wake is in flight, so DataFeeder is never stopped
   under a running model wake, and (`reason: "lookup_in_progress"`) while
-  another lookup or the earnings filter has DataFeeder stopped.
+  another lookup, the earnings filter or an earnings refresh holds the lock.
 - Stops DataFeeder before `datafeeder lookup SYMBOL` (PostgreSQL single-
   writer lock) and ALWAYS restarts it, also when the command is killed
   (`feeders.paused`).
@@ -174,7 +174,7 @@ def resolve_paths(instance):
     }
 
 
-def default_runner(argv):
+def default_runner(argv, timeout=SUBPROCESS_TIMEOUT_S):
     """Run one external command without a shell; return (code, out, err)."""
     try:
         res = subprocess.run(
@@ -182,7 +182,7 @@ def default_runner(argv):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=SUBPROCESS_TIMEOUT_S,
+            timeout=timeout,
         )
         return res.returncode, res.stdout or "", res.stderr or ""
     except subprocess.TimeoutExpired:

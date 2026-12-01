@@ -27,6 +27,16 @@ FAKE_PATHS = {
 }
 
 
+# 17:00 in New York on AS_OF: its bar is final (a bar dated today counts only
+# from 16:30). The other earnings tests import this clock.
+AFTER_CLOSE = datetime(2026, 11, 10, 22, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def clock():
+    return FakeClock(AFTER_CLOSE)
+
+
 @pytest.fixture
 def inst(tmp_path):
     return get_instance("paper", tmp_path / "home")
@@ -39,6 +49,9 @@ def configure_settings(store, **overrides):
         "earnings_max_sessions": 15,
         "earnings_min_market_cap_usd": 1_000_000_000,
         "earnings_stage2_max_lookups": 5,
+        "earnings_min_price_usd": 5,
+        "earnings_min_dollar_volume_usd": 20_000_000,
+        "earnings_max_jump_atr": 2,
         "max_ticker_lookups_per_day": 15,
     }
     defaults.update(overrides)
@@ -101,6 +114,8 @@ def make_feeder(calendar_items, bars_by_sym, providers=("nasdaq",)):
                 "items": list(calendar_items),
                 "quality": "unofficial",
             }
+        if path == "/v1/lists":
+            return 200, {"lists": []}
         if path.startswith("/v1/bars/"):
             sym = path.rsplit("/", 1)[1]
             rows = bars_by_sym.get(sym)
@@ -184,7 +199,7 @@ def test_stage1_calendar_sessions_holidays_and_market_cap_filtering(
             cal_row("GOODB", "2026-12-01", mcap=3e9),
             cal_row("LATE", "2026-12-02", mcap=10e9),
         ]
-        survivors, warnings, unknown = earnings_picks._stage1_filter(
+        survivors, warnings, unknown, _ = earnings_picks._stage1_filter(
             items, "2026-11-23", 3, 5, 2_000_000_000,
         )
         assert warnings == ["market_cap_unknown_excluded:1"] and unknown == 1
@@ -198,7 +213,7 @@ def test_stage1_calendar_sessions_holidays_and_market_cap_filtering(
             cal_row("AVA", "2026-11-27", mcap=None, provider="alphavantage"),
             cal_row("AVB", "2026-11-30", mcap=None, provider="alphavantage"),
         ]
-        surv2, warn2, _ = earnings_picks._stage1_filter(
+        surv2, warn2, *_ = earnings_picks._stage1_filter(
             no_mcap_items, "2026-11-23", 3, 5, 2_000_000_000,
         )
         assert warn2 == ["market_cap_unavailable"]
@@ -410,7 +425,8 @@ def test_stage3_dual_scoring_8_picks_and_store_roundtrip(inst, clock):
                 assert p["winning_score"] == p["score_a"]
             else:
                 assert p["winning_score"] == p["score_b"]
-            assert f"--subject {p['symbol']}" in p["review_command"]
+            assert p["review_command"] == (
+                f"analysts idea submit --pick {p['symbol']}")
 
         stored = store.latest_earnings_picks()
         assert [p["symbol"] for p in stored] == picked_syms
@@ -427,6 +443,9 @@ def test_cli_radar_earnings_and_operator_ideas_json(tmp_path, clock,
         ("earnings_max_sessions", "15"),
         ("earnings_min_market_cap_usd", "1000000000"),
         ("earnings_stage2_max_lookups", "5"),
+        ("earnings_min_price_usd", "5"),
+        ("earnings_min_dollar_volume_usd", "20000000"),
+        ("earnings_max_jump_atr", "2"),
     ):
         assert r("settings", "set", k, v)[0] == 0
 
@@ -472,8 +491,8 @@ def test_cli_radar_earnings_and_operator_ideas_json(tmp_path, clock,
     }
     for p in epicks:
         assert required_keys <= set(p)
-        assert p["review_command"].startswith("analysts idea submit ")
-        assert p["review_command"].endswith(f"--subject {p['symbol']}")
+        assert p["review_command"] == (
+            f"analysts idea submit --pick {p['symbol']}")
 
     c_txt, out_txt, _ = r("operator", "ideas")
     assert c_txt == 0 and "CANDIDATOS PRE-REPORTE" in out_txt

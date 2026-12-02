@@ -32,7 +32,7 @@ def test_bad_instance_names_are_refused(bad):
 def test_service_urls_follow_the_siblings_ports_and_live_offset(monkeypatch):
     assert config.get_instance("default").service_url("newsfeeder") == "http://127.0.0.1:8701"
     assert config.get_instance("default").service_url("datafeeder") == "http://127.0.0.1:8703"
-    assert config.get_instance("default").service_url("eventhub") == "http://127.0.0.1:8704"
+    assert config.get_instance("default").service_url("eventhub") == "http://127.0.0.1:8714"
     assert config.get_instance("live").service_url("datafeeder") == "http://127.0.0.1:8803"
     monkeypatch.setenv("DATAFEEDER_PORT", "9000")
     assert config.get_instance("default").service_url("datafeeder") == "http://127.0.0.1:9000"

@@ -20,6 +20,7 @@ from datetime import timezone
 from urllib.parse import urlsplit
 
 from analysts import waker
+from analysts.config import assert_private_hub
 from analysts.errors import AnalystsError
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -66,6 +67,8 @@ class Hub:
         return {"Authorization": f"Bearer {self.token}", "Accept": "application/json", **(extra or {})}
 
     def request(self, method, path, body=None):
+        if method != "GET":
+            assert_private_hub(f"http://{self.host}:{self.port}")      # the cursor ack and any write: private hub only (design.md WR3)
         conn = self._conn()
         try:
             headers = self._headers({"Content-Type": "application/json"} if body is not None else None)

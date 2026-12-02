@@ -29,7 +29,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts waker rules add --topic idea --profile analyst --template user_idea   # example, not a recommendation; with no rule nothing wakes
     analysts waker launcher set -- /path/to/launcher arg ...   # the prompt arrives on stdin; no default. Also: waker lens set FILE, waker pause|resume, waker audit
     analysts settings set debounce_seconds 60      # likewise max_wakes_per_hour, max_wakes_per_day, wake_cost_cents, max_daily_cost_usd: any unset = nothing wakes
-    analysts idea submit "your idea" | --file F    # publishes it to EventHub (token <home>/secrets/eventhub-manual.token); prints the idea ID
+    analysts idea submit "your idea" | --file F    # publishes it to the PRIVATE hub (EventHub instance `local`, port 8714; token <home>/secrets/eventhub-manual.token), never to the Server's hub; prints the idea ID
     analysts idea submit --pick SYMBOL             # sends a listed earnings-filter pick for review (no text of yours; its thesis gets origin earnings_filter)
     analysts idea show ID | idea list              # status, the thesis, Counsel's verdict; Counsel is queued by the waker for every user idea
     analysts thesis card ID [--version V]          # plain-text card in Spanish for you: ENTRAR / ESPERAR / NO ENTRAR, plan, risk/reward, earnings warning, Counsel
@@ -40,7 +40,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts radar run [--as-of D] | show | scoreboard [--version V] [--include-retro] | digest [--include-retro]     # pure code, no model, reads DataFeeder bars <= as_of; appends to an append-only daily log (one atomic run per version and as_of, with completeness metadata; a feeder error other than 404 aborts); scoreboard skips incomplete and retro dates by default; digest is plain text (no wake, no notify)
     analysts levels NVDA --as-of 2026-11-20 [--benchmark SPY]   # read-only price anchors from DataFeeder bars <= as_of (ATR, SMAs, swings, 52w range, gaps, earnings date); numbers only; MCP tool get_levels
     analysts calc reward-risk|pct-change|expected-value|score-total|atr-multiple   # pure arithmetic, JSON out (no network, no database, no judgment); the agents compute nothing themselves
-    analysts waker run | start | stop | status     # consumes EventHub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
+    analysts waker run | start | stop | status     # consumes the private hub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 
 Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --file ~/.analysts/secrets/datafeeder.token`):
 

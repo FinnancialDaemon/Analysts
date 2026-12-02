@@ -238,9 +238,9 @@ def test_setup_prints_the_politics_and_token_commands(ready, senv, tmp_path):
     out = r.stdout
     for part in ("settings set debounce_seconds", "max_wakes_per_hour", "max_wakes_per_day", "wake_cost_cents", "max_daily_cost_usd",
                  "max_counsel_rounds", "waker rules add", "waker launcher set --", "waker lens set", "NOTHING WAKES",
-                 f"eventhub tokens create waker --scopes read,ack --file {home}/secrets/waker.token",
-                 f"eventhub tokens create analysts --scopes read --file {home}/secrets/eventhub.token",
-                 f"eventhub tokens create eventhub-manual --scopes publish --source manual --file {home}/secrets/eventhub-manual.token",
+                 f"eventhub --instance local tokens create waker --scopes read,ack --file {home}/secrets/waker.token",
+                 f"eventhub --instance local tokens create analysts --scopes read --file {home}/secrets/eventhub.token",
+                 f"eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --file {home}/secrets/eventhub-manual.token",
                  f"datafeeder tokens create analysts --file {home}/secrets/datafeeder.token",
                  f"newsfeeder tokens create analysts --file {home}/secrets/newsfeeder.token",
                  f"--home {home} --instance paper waker run --token-file {home}/secrets/waker.token", "waker scan"):
@@ -340,7 +340,7 @@ def test_setup_interactive_offers_mcp_registration(ready, senv, tmp_path):
 
 def test_setup_only_calls_the_analysts_cli():
     text = (REPO / "setup.sh").read_text()
-    for banned in ("datafeeder tokens create", "eventhub tokens create", "newsfeeder tokens create"):
+    for banned in ("datafeeder tokens create", "eventhub tokens create", "eventhub --instance local tokens create", "newsfeeder tokens create"):
         for line in text.splitlines():
             if banned in line:
                 assert line.lstrip().startswith("echo"), line         # service CLIs are printed, never run

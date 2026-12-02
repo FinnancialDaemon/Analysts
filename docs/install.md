@@ -35,8 +35,8 @@ Optional (developer machines with Claude Code; **not used on the servers**, wher
 |---|---|---|
 | `datafeeder.token` | `analysts mcp` | `datafeeder tokens create analysts --file <home>/secrets/datafeeder.token` |
 | `newsfeeder.token` | `analysts mcp` | `newsfeeder tokens create analysts --file <home>/secrets/newsfeeder.token` |
-| `eventhub.token` (scope `read`) | `analysts mcp` | `eventhub tokens create analysts --scopes read --file <home>/secrets/eventhub.token` |
-| `waker.token` (scopes `read,ack`) | `analysts waker run|start --token-file <home>/secrets/waker.token` | `eventhub tokens create waker --scopes read,ack --file <home>/secrets/waker.token` |
+| `eventhub.token` (scope `read`) | `analysts mcp` | `eventhub --instance local tokens create analysts --scopes read --file <home>/secrets/eventhub.token` |
+| `waker.token` (scopes `read,ack`) | `analysts waker run|start --token-file <home>/secrets/waker.token` | `eventhub --instance local tokens create waker --scopes read,ack --file <home>/secrets/waker.token` |
 
 The waker's default file is `eventhub.token` (the same name `analysts mcp` reads); the commands above keep them apart, so the agents never hold the waker's `ack` power, which means the waker must always be given `--token-file`. Token files must be mode 600 (the waker refuses group- or world-readable ones).
 Tokens last 30 days by default (90 at most): renew with the service's `tokens rotate`. The hub's cursor is stored under the token name, so a renamed token starts a new cursor.
@@ -46,7 +46,7 @@ Tokens last 30 days by default (90 at most): renew with the service's `tokens ro
 The launchers are the person's: `analysts waker launcher set -- ...` for the Analyst and `analysts waker launcher set --profile counsel -- ...` for Counsel (both `opencode run`, example lines in `docs/analyst.md` section 16), plus `analysts waker identity set --profile analyst --vendor V` and `--profile counsel --vendor V --model M` (Counsel must be another vendor; until set, Counsel never wakes). Run the sessions from a neutral `WorkingDirectory=` (not this repo). The token contract is unchanged: the waker alone holds the `read,ack` token; neither agent, nor the Counsel runner, gets a hub token.
 
 `analysts [--home DIR] [--instance NAME] waker run --token-file <home>/secrets/waker.token` stays in the foreground, writes `<UTC time> <text>` lines to stdout (flushed), holds `<home>/instances/<name>/run/waker.pid`, and exits 0 on SIGTERM or SIGINT within a few seconds (also while the hub is down), removing the pidfile. It exits 1 when another waker of the instance runs or the token file is unreadable. Restart on failure is safe (`Last-Event-ID` and the hub cursor resume where it stopped); `--skip-backlog` skips what was missed.
-Needs EventHub on `127.0.0.1:8704` (`EVENTHUB_PORT` overrides; `live` instance +100). `waker start|stop|status` are the background form and not for systemd. The daily scan is a separate cron line, `analysts waker scan` (exit 0, once per UTC day).
+Needs the PRIVATE EventHub on `127.0.0.1:8714` (a second instance: `eventhub --instance local --port 8714 start`; `EVENTHUB_PORT` overrides; `live` instance +100). Ports 8704 and 8804 are the Server's public hub and are refused for the private hub, because private events never go to the Server. `waker start|stop|status` are the background form and not for systemd. The daily scan is a separate cron line, `analysts waker scan` (exit 0, once per UTC day).
 
 ## deploy/ (launchers, daily script, Operator workspace)
 

@@ -1,6 +1,6 @@
 """The person's idea intake: `analysts idea submit|show|list`.
 
-submit : one `message` event, topic `idea`, payload {topic, origin: user, text}, to the local EventHub (publish token, loopback only, no proxy, no redirect).
+submit : one `message` event, topic `idea`, payload {topic, origin: user, text}, to the PRIVATE hub (the Workstation's own EventHub instance `local`, port 8714; publish token, loopback only, no proxy, no redirect; never the Server's hub).
          The ref is generated here (`idea-<UTC YYYYMMDDTHHMMSSZ>-<6 hex>`) and IS the idea ID the person sees. A text longer than the waker's prompt cap
          (512 characters), or one read from a file, is saved unchanged as the person's note `<notes_dir>/<ref>.md` and the event text is `note:<ref>` (the Analyst reads
          it through the note_get tool). The words are never rewritten. The hourly and daily wake counts never refuse it or the Counsel round of its drafts
@@ -40,6 +40,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from analysts import picks, thesis, waker
+from analysts.config import assert_private_hub
 from analysts.errors import AnalystsError, StoreError
 from analysts.store import AnalystStore, review_command
 from analysts.waker import USER_TEXT_CAP
@@ -55,7 +56,7 @@ START_COMMAND = "analysts waker start --token-file {token}"
 RESUME_COMMAND = "analysts waker resume"
 RULE_COMMAND = "analysts waker rules add --topic ideas_request --profile analyst --template idea_search"
 COST_CAP_COMMAND = "analysts settings set max_daily_cost_usd N"
-PUBLISH_TOKEN_COMMAND = "eventhub tokens create eventhub-manual --scopes publish --source manual --file {path}"
+PUBLISH_TOKEN_COMMAND = "eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --file {path}"
 DEFAULT_REQUEST = "any ideas?"
 TWO_WAKES_WARNING = ("the cost cap leaves one wake: the search runs, but a Counsel round would be skipped "
                      "(then: `analysts waker counsel requeue ID`)")
@@ -153,6 +154,8 @@ def _conn(url):
 
 
 def _call(url, token, method, path, body=None):
+    if method != "GET":
+        assert_private_hub(url)            # private events never go to the Server's public hub (design.md WR3)
     conn = _conn(url)
     try:
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}

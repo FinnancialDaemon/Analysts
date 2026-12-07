@@ -58,7 +58,7 @@ def fhome(tmp_path, server, monkeypatch):
     """A finn home with every service pointed at the fake server (one path prefix each, like the Proxy) and tokens in mode 600."""
     home = tmp_path / "finn_home"
     (home / "secrets").mkdir(parents=True)
-    bases = {s: f"{server.url}/{s}" for s in ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar")}
+    bases = {s: f"{server.url}/{s}" for s in ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar", "predictor")}
     (home / "config.json").write_text(json.dumps({"bases": bases}))
     for s in bases:
         p = home / "secrets" / f"{s}.token"

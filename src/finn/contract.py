@@ -1,4 +1,4 @@
-"""W13's copy of the Proxy allow-list (docs/proxy.md v0.3 section 4, 42 routes) and the tool, or the written reason, for each GET (operator-tools.md section 2).
+"""W13's copy of the Proxy allow-list (docs/proxy.md v0.3 section 4, 42 routes, plus the four Predictor routes of IF-B8) and the tool, or the written reason, for each GET (operator-tools.md section 2).
 
 A test parses the allow-list in Blueprints/docs/proxy.md (when that checkout is next to this repo) and compares it with ALLOW_LIST; another requires a tool or
 a NO_TOOL row for every GET and refuses a tool for any route outside the list or for a POST.
@@ -18,6 +18,8 @@ ALLOW_LIST = (
     ("GET", "/desk/v1/health"), ("POST", "/desk/v1/submissions"), ("GET", "/desk/v1/submissions/{id}"),
     ("GET", "/registrar/v1/health"), ("GET", "/registrar/v1/theses"), ("GET", "/registrar/v1/theses/{thesis_id}"), ("GET", "/registrar/v1/theses/{thesis_id}/events"),
     ("GET", "/registrar/v1/theses/{thesis_id}/outcome"), ("GET", "/registrar/v1/stats"), ("GET", "/registrar/v1/gate"),
+    # IF-B8 (design v2.1): the Predictor, GET only, the user's `pd_` token. proxy.md lists them with its v0.4 revision.
+    ("GET", "/predictor/v1/health"), ("GET", "/predictor/v1/scores"), ("GET", "/predictor/v1/scores/{thesis_id}"), ("GET", "/predictor/v1/models"),
 )
 
 # tool name -> the GET route it calls (every tool is exactly one route)
@@ -33,6 +35,7 @@ TOOL_ROUTES = {
     "theses_list": "/registrar/v1/theses", "thesis_get": "/registrar/v1/theses/{thesis_id}", "thesis_events": "/registrar/v1/theses/{thesis_id}/events",
     "thesis_outcome": "/registrar/v1/theses/{thesis_id}/outcome", "thesis_stats": "/registrar/v1/stats", "gate_report": "/registrar/v1/gate",
     "submission_get": "/desk/v1/submissions/{id}",
+    "predictor_scores": "/predictor/v1/scores", "predictor_score": "/predictor/v1/scores/{thesis_id}", "predictor_models": "/predictor/v1/models",
     "serverhub_events": "/eventhub/v1/events", "serverhub_kinds": "/eventhub/v1/kinds",
 }
 # Local tools: no Server route. The private hub is read with its own token; the personal Registrar (W7/W9) is read locally and never sent anywhere.
@@ -42,8 +45,12 @@ NO_TOOL = {
     "/datafeeder/v1/health": "covered by `finn status` (IF-W17)", "/newsfeeder/v1/health": "covered by `finn status` (IF-W17)",
     "/screener/v1/health": "covered by `finn status` (IF-W17)", "/eventhub/v1/health": "covered by `finn status` (IF-W17)",
     "/desk/v1/health": "covered by `finn status` (IF-W17)", "/registrar/v1/health": "covered by `finn status` (IF-W17)",
+    "/predictor/v1/health": "covered by `finn status` (IF-W17)",
     "/eventhub/v1/events/stream": "a long-lived SSE stream is the Waker's and W10's, not an agent tool",
     "/eventhub/v1/cursor": "each consumer's own position; an agent never moves or reads a cursor",
 }
 # Server prefixes `finn mcp` may call, and the lists a list tool may name (P10)
 PUBLIC_LISTS = ("universe", "priority", "benchmarks")
+# Tools whose reply carries a `label`: a score is advisory only (design 4.6 Predictor rules, IF-B8)
+ADVISORY_TOOLS = ("predictor_scores", "predictor_score", "predictor_models")
+ADVISORY_LABEL = "ADVISORY ONLY: a score from the Predictor, not a recommendation; it never replaces Counsel's veto, the Validator or the user's decision. Quote the model_version and sample_size beside it."

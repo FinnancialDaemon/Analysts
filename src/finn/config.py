@@ -3,7 +3,7 @@
     FINN_HOME (default ~/.finn)
       config.json            {"bases": {"datafeeder": "https://hub.example/datafeeder", ...}}   one base per service, WITHOUT `/v1`
                              (Mode R: the Proxy prefix; Mode L: http://127.0.0.1:<port>). The owner's file; no command writes it.
-      secrets/<service>.token   one token per service (mode 600); the Desk's is `desk.token`, scope `submit`
+      secrets/<service>.token   one token per service (mode 600); the Desk's is `desk.token`, scope `submit`; the Predictor's is `predictor.token` (`pd_`, scope `read`)
       w7.db                  STAND-IN for the personal Registrar (W7): approvals, consents, submissions, requests (append-only)
       portfolios/NAME.json   STAND-IN for W9: the owner's portfolio definition and cash (owner numbers, never defaulted)
 No command accepts a token path, a DSN or a URL (operator-tools.md section 3): all of that comes from here.
@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from finn.errors import FinnError
 
-SERVICES = ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar", "localhub")
+SERVICES = ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar", "predictor", "localhub")
 SERVER_HUB_PORTS = frozenset({8704, 8804})        # the Server's public EventHub: never a target of a finn write (WR3, D10)
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}\Z")

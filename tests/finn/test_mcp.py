@@ -29,8 +29,12 @@ def proxy_allow_list():
 
 @pytest.mark.skipif(not PROXY_MD.exists(), reason="Blueprints checkout not next to this repo")
 def test_the_copied_allow_list_equals_proxy_md():
-    assert sorted(proxy_allow_list()) == sorted(contract.ALLOW_LIST)
-    assert len(contract.ALLOW_LIST) == 42 and sum(m == "POST" for m, _ in contract.ALLOW_LIST) == 3
+    # proxy.md v0.3 lists 42 routes; the four Predictor routes (IF-B8, design v2.1) join it with the Proxy's v0.4 revision, so they are the only difference
+    predictor = [r for r in contract.ALLOW_LIST if r[1].startswith("/predictor/")]
+    assert len(predictor) == 4 and all(m == "GET" for m, _ in predictor)
+    listed = proxy_allow_list()
+    assert sorted(listed) == sorted(r for r in contract.ALLOW_LIST if r not in predictor) or sorted(listed) == sorted(contract.ALLOW_LIST)
+    assert len(contract.ALLOW_LIST) == 46 and sum(m == "POST" for m, _ in contract.ALLOW_LIST) == 3
 
 
 def test_every_get_route_has_a_tool_or_a_written_reason_and_nothing_else():

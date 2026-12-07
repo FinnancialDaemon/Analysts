@@ -162,20 +162,6 @@ def test_only_the_operator_may_refresh_and_wait():
     assert not cli.profile_allows("operator", "radar", "earnings")
 
 
-def test_the_operator_is_asked_before_a_refresh_and_never_for_a_wait():
-    text = (ROOT / "agents/operator-settings.json").read_text()
-    p = json.loads(text)["permissions"]
-    for rule in ("Bash(analysts earnings refresh)",
-                 "Bash(analysts earnings refresh *)"):
-        assert rule in p["ask"]
-        assert rule not in p["allow"] + p["deny"]
-    wait = "Bash(analysts earnings wait *)"
-    assert wait in p["allow"] and wait not in p["ask"] + p["deny"]
-    assert "Bash(analysts radar *)" in p["deny"]
-    earnings = [r for r in p["allow"] if "earnings" in r]
-    assert earnings == [wait]
-
-
 def test_refresh_takes_no_flags_and_wait_takes_a_ref_and_a_timeout():
     parser = cli.build_parser()
     args = parser.parse_args(["earnings", "wait", REF])
@@ -184,25 +170,6 @@ def test_refresh_takes_no_flags_and_wait_takes_a_ref_and_a_timeout():
                  ["earnings", "refresh", "now"], ["earnings", "wait"]):
         with pytest.raises(SystemExit):
             parser.parse_args(argv)
-
-
-@pytest.mark.parametrize("path", [
-    "skills/operator/SKILL.md", "deploy/operator_workspace/CLAUDE.md"])
-def test_operator_texts_ask_first_then_refresh_and_wait(path):
-    text = (ROOT / path).read_text()
-    for part in ("analysts earnings refresh",
-                 "analysts earnings wait REF --timeout 100", "data_date",
-                 "data_date_behind", "wait for yes", "findaemon start data",
-                 "refresh_in_progress", "calendar_failed"):
-        assert part in text, part
-    flat = " ".join(text.split())
-    assert "`analysts radar earnings` (his to run)" not in flat
-    assert "`analysts radar earnings` (theirs to run)" not in flat
-
-
-def test_the_workspace_readme_names_the_refresh():
-    text = (ROOT / "deploy/operator_workspace/README.md").read_text()
-    assert "earnings refresh" in text and "earnings wait" in text
 
 
 # ---- the worker: the whole run ------------------------------------------

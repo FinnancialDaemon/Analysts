@@ -24,4 +24,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["unit: fast tests, no network"]
+markers = ["unit: fast tests, no network", "v2_operator: sees the real, empty `operator` profile group (W13), not the legacy v1.4 one"]

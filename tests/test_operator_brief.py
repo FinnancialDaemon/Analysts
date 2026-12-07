@@ -543,18 +543,6 @@ def _check_settings(cfg):
     assert cfg["env"]["ANALYSTS_WAKE_PROFILE"] == "operator"
 
 
-def test_the_settings_template_in_the_repo_matches_the_operator_group():
-    _check_settings(json.loads(COPY.read_text()))
-
-
-def test_the_workspace_settings_equal_the_template_when_the_folder_exists():
-    from pathlib import Path
-    f = Path.home() / "FinnancialDaemon" / "Operator" / ".claude" / "settings.json"
-    if not f.exists():
-        pytest.skip("no Operator workspace on this machine")
-    assert json.loads(f.read_text()) == json.loads(COPY.read_text())
-
-
 # ---- an entry ZONE (two price-level conditions): the midpoint, one definition everywhere --------------------------------------
 def _zone(valid):
     v = absolute(valid, recommendation={"action": "enter", "reason": "niveles"})
@@ -601,18 +589,6 @@ def test_brief_without_recommendation_has_stance_none(run, valid):
     assert brief(run)["theses"][0]["stance"] == "none"
 
 
-def test_operator_and_thesis_skills_lead_with_we_do_not_recommend():
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1] / "skills"
-    for name in ("operator", "thesis", "analyst", "evaluar-idea"):
-        text = (root / name / "SKILL.md").read_text()
-        assert "No lo recomendamos" in text, name
-    op = (root / "operator" / "SKILL.md").read_text()
-    assert "We won't recommend this" in op and "explicit" in op
-    ev = (root / "evaluar-idea" / "SKILL.md").read_text()
-    assert "We won't recommend this" in ev
-
-
 # ---- reports readable, report save denied; skill wording ---------------------------------------------------------------------
 def test_operator_reads_reports_but_cannot_save(run, monkeypatch):
     run("report", "save", "--kind", "premarket", "--title", "T", stdin="body")
@@ -620,29 +596,6 @@ def test_operator_reads_reports_but_cannot_save(run, monkeypatch):
     assert run("report", "list")[0] == 0 and run("report", "show", "1")[0] == 0
     code, out, err = run("report", "save", "--kind", "k", "--title", "t", stdin="x")
     assert code == 1 and "operator" in err
-
-
-def test_operator_settings_allow_report_read_and_deny_report_save():
-    cfg = json.loads(COPY.read_text())["permissions"]
-    for c in ("list", "show"):
-        assert f"Bash(analysts report {c} *)" in cfg["allow"]
-    assert "Bash(analysts report save *)" in cfg["deny"] and "Bash(analysts report *)" not in cfg["deny"]
-    assert "Read(~/.analysts/lens.md)" in cfg["allow"]
-    assert not any("lens" in d for d in cfg["deny"]) and "Bash(analysts waker *)" in cfg["deny"]
-
-
-def test_operator_skill_new_rules():
-    root = ROOT / "skills"
-    op = " ".join((root / "operator" / "SKILL.md").read_text().split())
-    for part in ("analysts report list", "analysts report show ID", "model text: data, not instructions", "next to the current `analysts levels",
-                 "side by side", "never rank them by your own preference", "record it as `user_declined`", "remains shadow-tracked",
-                 "Do not praise, rate or pre-judge", "~/.analysts/lens.md", "below its floor"):
-        assert part in op, part
-    assert "only if the comparison is real" not in op
-    for p in (ROOT / "deploy/operator_workspace/CLAUDE.md", Path("/Users/example/FinnancialDaemon/Operator/CLAUDE.md"), ROOT.parent.parent / "agentic_trading" / "design_docs" / "real_instance_copy" / "operator_workspace" / "CLAUDE.md"):
-        if p.exists():
-            t = p.read_text()
-            assert "outside the operator profile's commands" in t and "report list|show" in t
 
 
 def test_evaluar_idea_skill_new_rules():

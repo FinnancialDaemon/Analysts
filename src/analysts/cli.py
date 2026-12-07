@@ -50,6 +50,12 @@ PROFILE_GROUPS = {
 }
 
 
+# The v1.4 Operator group, KEPT as legacy: the commands still exist in this repo until the Desk split drops them (CONTINUE_HERE.md, Analysts keep/move/drop), and
+# their tests (tests/conftest.py puts this group back for every test except those marked v2_operator) still exercise them. The live profile is `{}` above.
+LEGACY_V14_OPERATOR_GROUP = {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "request", "show", "wait", "list", "card"},
+                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "earnings": {"refresh", "wait"}, "levels": None, "study": None, "calc": None, "mcp": None}
+
+
 def profile_allows(profile, cmd, sub):
     group = PROFILE_GROUPS.get(profile, {})
     return cmd in group and (group[cmd] is None or sub in group[cmd])

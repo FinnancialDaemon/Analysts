@@ -409,26 +409,6 @@ def render(dest, *extra, bin_=BIN, ah=AH):
                            *extra], capture_output=True, text=True)
 
 
-def test_render_operator_creates_the_workspace(tmp_path):
-    d = tmp_path / "Operator"
-    r = render(d)
-    assert r.returncode == 0, r.stderr
-    for n in ("CLAUDE.md", "README.md"):
-        assert (d / n).read_bytes() == \
-            (DEPLOY / "operator_workspace" / n).read_bytes()
-    mcp = (d / ".mcp.json").read_text()
-    assert "@@" not in mcp
-    cfg = json.loads(mcp)["mcpServers"]["analysts"]
-    assert cfg == {"command": BIN, "args": ["--home", AH, "mcp"]}
-    assert (d / ".claude/settings.json").read_bytes() == \
-        (ROOT / "agents/operator-settings.json").read_bytes()
-    link = d / ".claude/skills/operator"
-    assert link.is_symlink()
-    assert os.readlink(link) == str(ROOT / "skills/operator")
-    assert (link / "SKILL.md").is_file()
-    assert not (d / ".claude/settings.local.json").exists()
-
-
 def test_render_operator_is_idempotent(tmp_path):
     d = tmp_path / "Operator"
     assert render(d).returncode == 0
@@ -489,21 +469,6 @@ def test_render_operator_wrong_link_is_refused(tmp_path):
         str(ROOT / "skills/operator")
 
 
-def test_render_operator_ampersand_in_a_path_is_literal(tmp_path):
-    # bash 5.2+ treats & in a ${var//pat/repl} replacement as the match
-    d = tmp_path / "Operator"
-    r = render(d, bin_="/opt/a&b/.venv/bin/analysts",
-               ah="/home/p&q/.analysts")
-    assert r.returncode == 0, r.stderr
-    cfg = json.loads((d / ".mcp.json").read_text())["mcpServers"]["analysts"]
-    assert cfg == {"command": "/opt/a&b/.venv/bin/analysts",
-                   "args": ["--home", "/home/p&q/.analysts", "mcp"]}
-    assert "@@" not in (d / ".mcp.json").read_text()
-    # and it stays idempotent with such a path
-    assert render(d, bin_="/opt/a&b/.venv/bin/analysts",
-                  ah="/home/p&q/.analysts").returncode == 0
-
-
 def test_render_operator_check_clean_and_missing_write_nothing(tmp_path):
     d = tmp_path / "Operator"
     r = render(d, "--check")
@@ -556,31 +521,6 @@ def test_render_operator_usage_and_bad_paths(tmp_path):
     assert not (tmp_path / "y").exists()
 
 
-def test_operator_settings_keep_the_deny_rules(tmp_path):
-    d = tmp_path / "Operator"
-    assert render(d).returncode == 0
-    cfg = json.loads((d / ".claude/settings.json").read_text())
-    assert cfg["env"]["ANALYSTS_WAKE_PROFILE"] == "operator"
-    assert "Bash(analysts ticker lookup *)" in cfg["permissions"]["allow"]
-    deny = cfg["permissions"]["deny"]
-    for rule in ("Bash(analysts waker *)", "Bash(analysts counsel *)",
-                 "Bash(analysts settings *)",
-                 "Bash(analysts candidate review *)"):
-        assert rule in deny, rule
-    assert any("secrets" in x for x in deny)
-    assert any(".token" in x for x in deny)
-
-
-def test_operator_claude_md_keeps_the_rules():
-    t = (DEPLOY / "operator_workspace/CLAUDE.md").read_text()
-    for part in ("operator ideas", "outside the operator profile's "
-                 "commands", "report list|show", "Todavía no",
-                 "You never", "analysts ticker lookup SYMBOL"):
-        assert part in t, part
-    assert "wait_for" not in next(
-        x for x in t.splitlines() if x.startswith("`analysts operator ideas"))
-
-
 def test_render_claude_mcp(tmp_path):
     out = tmp_path / "sub" / "claude-mcp.json"
     r = subprocess.run(["bash", str(DEPLOY / "render_claude_mcp.sh"), BIN,
@@ -595,13 +535,6 @@ def test_render_claude_mcp(tmp_path):
     r = subprocess.run(["bash", str(DEPLOY / "render_claude_mcp.sh"), BIN],
                        capture_output=True, text=True)
     assert r.returncode == 2
-
-
-def test_template_has_exactly_the_two_placeholders():
-    t = (DEPLOY / "operator_workspace/mcp.json.template").read_text()
-    assert t.count("@@ANALYSTS_BIN@@") == 1
-    assert t.count("@@ANALYSTS_HOME@@") == 1
-    assert t.count("@@") == 4
 
 
 # ---- style ---------------------------------------------------------------

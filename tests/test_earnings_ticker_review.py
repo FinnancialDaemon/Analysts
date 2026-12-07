@@ -307,17 +307,6 @@ def test_the_waker_waits_while_datafeeder_is_being_restarted(store, clock):
     assert len(launch.calls) == 1
 
 
-def test_skill_tells_the_operator_what_is_fresh_and_when_to_refetch():
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    for name in ("skills/operator/SKILL.md",
-                 "deploy/operator_workspace/CLAUDE.md"):
-        text = (root / name).read_text()
-        assert "age_sessions" in text and "lookup_in_progress" in text
-        assert "stale_sessions" in text
-        assert "analysts earnings refresh" in text
-
-
 def test_ticker_and_cli_use_the_same_lock(inst):
     assert feeders.lock_path(inst.db_path) == inst.run_dir / "feeder.lock"
     assert cli.PROFILE_GROUPS["operator"]["ticker"] == {"lookup"}

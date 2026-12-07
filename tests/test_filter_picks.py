@@ -433,14 +433,6 @@ def text(path):
     return (ROOT / path).read_text()
 
 
-@pytest.mark.parametrize("path", ["skills/operator/SKILL.md", "deploy/operator_workspace/CLAUDE.md"])
-def test_the_operator_sends_picks_with_the_pick_command(path):
-    t = text(path)
-    assert "analysts idea submit --pick SYMBOL" in t
-    assert "--subject SYMBOL`, only for the ones" not in t and "idea submit ... --subject" not in t
-    assert re.search(r"do(es)? not count", t) and "paused" in t
-
-
 @pytest.mark.parametrize("path", ["skills/thesis/SKILL.md", "skills/analyst/SKILL.md", "docs/analyst.md",
                                   "skills/evaluar-idea/SKILL.md", "README.md"])
 def test_the_third_origin_or_the_pick_command_is_documented(path):

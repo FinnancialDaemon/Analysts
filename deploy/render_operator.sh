@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]
+# render_operator.sh DEST FINN_BIN FINN_HOME [--force | --check]
 # Creates the Operator workspace in DEST: CLAUDE.md, README.md, .mcp.json
 # (from the template), .claude/settings.json (agents/operator-settings.json,
 # the canonical copy) and the symlink .claude/skills/operator -> the skill.
@@ -8,11 +8,11 @@
 # --check writes NOTHING (not even DEST): it prints the diff of every file
 # that differs and exits 1 on a conflict, 0 when DEST is absent or current
 # (what a dry run needs). --check wins over --force.
-# Note: the canonical .claude/settings.json allows Read(~/.analysts/lens.md),
-# which assumes the default Analysts home; with another home the person
-# edits that line (the installer warns).
+# v2.0 (W13): BIN is the `finn` executable and HOME is FINN_HOME. The canonical
+# .claude/settings.json is agents/operator-settings.json, generated from the
+# role table of the finn package (python -m finn.adapter --write).
 set -eu
-usage() { echo "usage: render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]" >&2; exit 2; }
+usage() { echo "usage: render_operator.sh DEST FINN_BIN FINN_HOME [--force | --check]" >&2; exit 2; }
 FORCE=0; CHECK=0; ARGS=()
 for a in "$@"; do
   case "$a" in
@@ -46,7 +46,7 @@ RO_BIN="$BIN" RO_HOME="$AHOME" awk '
     while ((i = index(s, a)) > 0) { o = o substr(s, 1, i - 1) b; s = substr(s, i + length(a)) }
     return o s
   }
-  { $0 = rep($0, "@@ANALYSTS_BIN@@", ENVIRON["RO_BIN"]); $0 = rep($0, "@@ANALYSTS_HOME@@", ENVIRON["RO_HOME"]); print }
+  { $0 = rep($0, "@@FINN_BIN@@", ENVIRON["RO_BIN"]); $0 = rep($0, "@@FINN_HOME@@", ENVIRON["RO_HOME"]); print }
 ' "$SRCDIR/mcp.json.template" > "$STAGE/.mcp.json"
 SKILL="$REPO/skills/operator"
 FILES="CLAUDE.md README.md .mcp.json .claude/settings.json"

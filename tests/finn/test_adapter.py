@@ -83,6 +83,7 @@ def test_reads_of_secrets_and_edits_of_the_homes_are_denied(perms):
         assert rule in perms["deny"], rule
 
 
+@pytest.mark.v2_operator
 def test_lockstep_with_the_cli_profile_group():
     """The settings set ANALYSTS_WAKE_PROFILE=operator; the v2.0 Operator holds no `analysts` command (agent-interface.md v2.0 item 5), so its group is empty
     and the settings allow none. A change to one needs the other (and these tests)."""

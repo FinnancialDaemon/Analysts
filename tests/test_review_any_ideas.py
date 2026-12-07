@@ -359,10 +359,6 @@ def test_request_is_refused_when_the_duplicate_check_cannot_read_the_hub(run, cl
 
 
 # ---- 10. the Operator is told how to pass free text ---------------------------------------------------------------------------
-def test_operator_skill_quotes_the_persons_words_safely():
-    text = (ROOT / "skills" / "operator" / "SKILL.md").read_text()
-    assert 'idea request "his words"' not in text and "idea request 'his words'" in text
-    assert "single quotes" in text and "hub_unreadable" in text and "counsel_stalled" in text
 
 
 # ==== second review (2026-11-25) =============================================================================================

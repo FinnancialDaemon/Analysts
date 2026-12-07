@@ -162,3 +162,27 @@ def test_w7_is_append_only(fhome, op):
         with pytest.raises(sqlite3.DatabaseError):
             db.execute(stmt)
     db.close()
+
+
+def test_privacy_over_a_full_scripted_session_only_public_requests_leave(fhome, server, op, monkeypatch):
+    """Item 10: a scripted session of every command (and the MCP tools in test_mcp) sends no portfolio, quantity, cash, decision or held ticker."""
+    ok_desk(server)
+    server.routes[("POST", "/screener/v1/ticker-requests")] = (202, {})
+    (fhome / "portfolios").mkdir()
+    (fhome / "portfolios" / "main.json").write_text(json.dumps({"equity": "123456", "cash": "98765", "max_risk_per_trade_bp": 100, "max_position_value": "20000",
+                                                                  "fee_per_order": "1", "horizon_class": "SWING", "max_horizon_sessions": 15, "min_risk_reward": "2",
+                                                                  "max_position_pct_bp": 2500, "instruments": ["STOCK"], "quote_stale_after_minutes": 60}))
+    server.routes[("GET", "/registrar/v1/theses/T1")] = (200, {"thesis_id": "T1", "ticker": "NVDA", "plan": {"ticker": "NVDA", "entry_price": "100", "entry_zone": {"low": "99", "high": "101"},
+                                                                                                                "entry_valid_until": "2026-12-11", "stop_price": "95", "target_price": "112", "time_stop_date": "2026-12-20"},
+                                                               "derived": {"risk_reward": "2.4", "horizon_sessions": 9}})
+    server.routes[("GET", "/datafeeder/v1/quotes/NVDA")] = (200, {"quote": {"price": "100", "ts": "2026-12-05T20:55:00Z"}})
+    server.routes[("GET", "/registrar/v1/gate")] = (200, {"state": "open"})
+    for argv in (["submit", "NVDA", "--said", SAID, "--consent", "yes"], ["ticker", "request", "NVDA", "--said", SAID, "--consent", "yes"],
+                 ["fit", "T1", "--portfolio", "main"], ["size", "T1", "--portfolio", "main"]):
+        finn(*argv)
+    assert len(server.requests) == 7
+    blob = json.dumps([[r["raw"], r["body"].decode()] for r in server.requests])
+    for secret in ("123456", "98765", "20000", "equity", "cash", "quantity", "shares", "portfolio", "main", "decision"):
+        assert secret not in blob, secret
+    assert {r["method"] + " " + r["path"] for r in server.requests} == {"POST /desk/v1/submissions", "POST /screener/v1/ticker-requests", "GET /registrar/v1/theses/T1",
+                                                                         "GET /datafeeder/v1/quotes/NVDA", "GET /registrar/v1/gate"}

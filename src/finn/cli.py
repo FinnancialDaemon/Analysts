@@ -79,6 +79,9 @@ def _other(name, args, config, env, out, err):
     if name == "submissions poll":
         from finn import poll
         return poll.run(config, Server(config), W7(config.w7_path), out, err)
+    if name in ("fit", "size"):
+        from finn import fit, size
+        return {"fit": fit, "size": size}[name].run(config, Server(config), args.thesis_ref, args.portfolio, out)
     if name == "status":
         from finn import status
         return status.run(config, out)

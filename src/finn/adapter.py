@@ -39,6 +39,7 @@ def claude_code(role="operator"):
     deny = []
     for cmd in sorted(roles.COMMANDS - group - {"mcp"}):
         deny += _exact(f"finn {cmd}", True)                       # a command another role holds (agent-check is the person's)
+    deny += ["Bash(finn user)", "Bash(finn user *)"]               # the owner's token commands, whatever the verb (the env role gate is not authentication)
     deny += [f"Bash(finn *{m}*)" for m in SHELL_META]
     deny += ["Bash(finn --*)", "Bash(*/finn *)", "Bash(* finn *)", "Bash(env *)", "Bash(sh *)", "Bash(bash *)", "Bash(zsh *)", "Bash(python *)", "Bash(python3 *)",
              "Bash(sqlite3 *)", "Bash(docker *)", "Bash(sudo *)", "Bash(*FINN_*)", "Bash(*ANALYSTS_*)", "Bash(*REGISTRAR_*)", "Bash(*secrets*)", "Bash(*.token*)",

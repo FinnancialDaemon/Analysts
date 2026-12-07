@@ -29,10 +29,11 @@ SERVICES = (
     Svc("newsfeeder", "newsfeeder", (), "tokens", "read:untrusted", "nf", "newsfeeder.token", True),
     Svc("screener", "screener", (), "tokens", "read,request", "sc", "screener.token", True),
     Svc("registrar", "registrar", ("--plane", "hub"), "token", None, "rg", "registrar.token", True),      # Registrar-Hub; `read` is fixed by the service
-    Svc("desk", "desk", (), "tokens", None, "ds", "desk.token", False),                                    # `submit` is fixed; names are unique forever (revoked ones too)
     Svc("predictor", "predictor", (), "tokens", None, "pd", "predictor.token", True),                      # `read` is fixed by the service
     Svc("eventhub-waker", "eventhub", (), "tokens", "read,ack", "eh", "eventhub-server-waker.token", True),
     Svc("eventhub-alerts", "eventhub", (), "tokens", "read,ack", "eh", "eventhub-server-alerts.token", True),
+    # LAST on purpose: the Desk never reuses a token name (revoked ones included), so a rollback after its create would burn the user name.
+    Svc("desk", "desk", (), "tokens", None, "ds", "desk.token", False),                                    # `submit` is fixed; names are unique forever (revoked ones too)
 )
 BY_NAME = {s.name: s for s in SERVICES}
 USER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,28}\Z")
@@ -43,7 +44,7 @@ MAX_TTL = timedelta(days=90)                             # E1
 TTL_RE = re.compile(r"^([1-9][0-9]*)([dhm])\Z")
 STATUSES = ("active", "expired", "revoked")
 ANY_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)+\Z")
-REDACT = re.compile(r"\b(?:df|nf|sc|eh|ds|rg|pd)_[A-Za-z0-9_\-]{16,}")
+REDACT = re.compile(r"(?:df|nf|sc|eh|ds|rg|pd)_[A-Za-z0-9_\-+/=.]{8,}|[A-Za-z0-9_\-+/=]{40,}")
 Row = namedtuple("Row", "name status expires calls")
 
 
@@ -72,7 +73,10 @@ def check_ttl(ttl):
     m = TTL_RE.match(ttl or "")
     if not m:
         raise UserError("--ttl is required and has no default (for example 30d, 12h, 90m; at most 90d)", 2)
-    delta = timedelta(**{{"d": "days", "h": "hours", "m": "minutes"}[m.group(2)]: int(m.group(1))})
+    try:
+        delta = timedelta(**{{"d": "days", "h": "hours", "m": "minutes"}[m.group(2)]: int(m.group(1))})
+    except OverflowError:
+        delta = MAX_TTL + timedelta(1)
     if delta > MAX_TTL:
         raise UserError("--ttl is at most 90d", 2)
     return ttl
@@ -118,7 +122,7 @@ def parse_list(stdout):
         try:
             data = json.loads(text)
         except ValueError:
-            data = []
+            raise UserError("a service's `tokens list` printed unreadable JSON (nothing was changed)", 3) from None
         now = datetime.now(timezone.utc)
         for r in data if isinstance(data, list) else []:
             name, exp = r.get("name"), str(r.get("expires_at") or "")
@@ -126,7 +130,10 @@ def parse_list(stdout):
                 continue
             status = "revoked" if r.get("revoked_at") else "active"
             try:
-                if status == "active" and datetime.fromisoformat(exp) <= now:
+                when = datetime.fromisoformat(exp)
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=timezone.utc)
+                if status == "active" and when <= now:
                     status = "expired"
             except ValueError:
                 status = None
@@ -150,8 +157,24 @@ def _home(env):
 
 
 def _user_dir(env, user, out_dir):
-    base = Path(out_dir).expanduser().absolute() if out_dir else _home(env) / "users"
+    if out_dir is not None:
+        if not out_dir.strip() or ".." in Path(out_dir).parts:
+            raise UserError("--out must be a non-empty directory path without '..'", 2)
+        base = Path(out_dir).expanduser().absolute()
+    else:
+        base = _home(env) / "users"
     return base / user / "secrets"
+
+
+def _check_dir(d):
+    """An existing staging directory must be a real directory (no symlink on the user/secrets part), mode 0700 and ours."""
+    for p in (d, d.parent):
+        if p.is_symlink():
+            raise UserError(f"{p} is a symlink; refusing to write tokens through it (nothing was changed)", 2)
+    if d.exists():
+        st = d.stat()
+        if not stat.S_ISDIR(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o700 or st.st_uid != os.getuid():
+            raise UserError(f"{d} exists but is not a directory of mode 700 owned by you (nothing was changed)", 2)
 
 
 def _file_ok(path, prefix):
@@ -210,6 +233,7 @@ def _target_files(env, user, args):
 
 def _add(r, env, user, args):
     d, files = _target_files(env, user, args)
+    _check_dir(d)
     r.locate(SERVICES)
     active, blocked, have_files = {}, [], [s.name for s in SERVICES if os.path.lexists(files[s.name])]
     for s in SERVICES:
@@ -222,7 +246,7 @@ def _add(r, env, user, args):
             blocked.append(s.name)
     if blocked:
         raise UserError(f"{', '.join(blocked)}: {user}.{blocked[0]} exists (revoked or expired) and that service never reuses a token name; pick another user name (nothing was changed)", 3)
-    if all(active.values()) and len(have_files) == len(SERVICES):
+    if all(active.values()) and all(_file_ok(files[s.name], s.prefix) for s in SERVICES):
         r.out.write(f"user {user}: already present (eight active tokens, eight files in {d}); nothing changed\n")
         return 0
     if any(active.values()) or have_files:
@@ -248,11 +272,26 @@ def _add(r, env, user, args):
         r.out.write(f"{s.name} create FAILED {reason}\n")
         return _rollback(r, user, done, s, files, made)
     r.out.write(f"user {user}: eight tokens created, files in {d} (mode 600, never shown)\n")
-    final = {s.name: {x.name: x for x in r.list_rows(s)}.get(f"{user}.{s.name}") for s in SERVICES}
+    final = {}
+    for s in SERVICES:
+        try:
+            final[s.name] = _best([x for x in r.list_rows(s) if x.name == f"{user}.{s.name}"])
+        except UserError:
+            final[s.name] = None
+            r.out.write(f"{s.name} list failed after create; the token exists (status unknown here)\n")
     for s in SERVICES:
         row = final[s.name]
         r.out.write(f"  {user}.{s.name}  {row.status if row else 'unknown'}  expires {row.expires if row and row.expires else '-'}  file {files[s.name]}\n")
     return 0
+
+
+def _best(rows):
+    """The row that counts when a name has several: an active one first, then expired, then revoked."""
+    for st in ("active", "expired", "revoked"):
+        for x in rows:
+            if x.status == st:
+                return x
+    return rows[0] if rows else None
 
 
 def _rollback(r, user, done, failing, files, made):
@@ -269,11 +308,16 @@ def _rollback(r, user, done, failing, files, made):
     name = f"{user}.{failing.name}"
     r.call(failing, "revoke", name)
     try:
-        still = any(x.name == name and x.status == "active" for x in r.list_rows(failing))
+        still = any(x.name == name and x.status != "revoked" and x.status != "expired" for x in r.list_rows(failing))   # unreadable status counts as active
     except UserError:
         still = True
     if still:
         stuck.append(failing)
+        try:
+            if stat.S_ISREG(os.lstat(files[failing.name]).st_mode):
+                os.chmod(files[failing.name], 0o600)             # a live token must never sit in a loose file
+        except OSError:
+            pass
     else:
         _unlink(files[failing.name])
     if not stuck:
@@ -287,8 +331,8 @@ def _rollback(r, user, done, failing, files, made):
 
 def _unlink(path):
     try:
-        if path.is_file() or path.is_symlink():
-            path.unlink()
+        if not stat.S_ISDIR(os.lstat(path).st_mode):             # files, symlinks (the link itself) and special files; never a directory
+            os.unlink(path)
     except OSError:
         pass
 
@@ -305,8 +349,14 @@ def _revoke(r, env, user, args):
             r.out.write(f"{s.name} revoke FAILED {e}\n")
             failed += 1
             continue
+        if any(x.status is None for x in rows):
+            r.out.write(f"{s.name} revoke FAILED cannot read the status of {name} from `tokens list`\n")
+            failed += 1
+            continue
         if not any(x.status == "active" for x in rows):
             r.out.write(f"{s.name} revoke skipped none active\n")
+            if not args.keep_files and not args.dry_run:
+                _unlink(files[s.name])                           # a file of a dead or absent token is useless and would block a new add
             continue
         if args.dry_run:
             r.out.write(f"{s.name} revoke would run: {s.binary} {' '.join(s.glob + (s.group,))} revoke {name}\n")
@@ -331,14 +381,16 @@ def _list(r, args):
     r.locate(SERVICES)
     users = {}
     for s in SERVICES:
+        per = {}
         for row in r.list_rows(s):
             u, _, suffix = row.name.partition(".")
-            if suffix != s.name or not USER_RE.match(u):
-                continue
-            if args.name and u != args.name:
+            if suffix != s.name or not USER_RE.match(u) or (args.name and u != args.name):
                 continue
             if row.status == "revoked" and not args.all:
                 continue
+            per.setdefault(u, []).append(row)
+        for u, rows in per.items():
+            row = _best(rows)
             users.setdefault(u, {})[s.name] = {"status": row.status or "unknown", "expires": row.expires, "calls": row.calls}
     for u in users:
         for s in SERVICES:

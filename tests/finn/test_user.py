@@ -13,7 +13,7 @@ from finn import cli, roles, users
 from fake_services import install
 
 pytestmark = pytest.mark.unit
-SERVICES = ["datafeeder", "newsfeeder", "screener", "registrar", "desk", "predictor", "eventhub-waker", "eventhub-alerts"]
+SERVICES = ["datafeeder", "newsfeeder", "screener", "registrar", "predictor", "eventhub-waker", "eventhub-alerts", "desk"]
 FILES = {"datafeeder": "datafeeder.token", "newsfeeder": "newsfeeder.token", "screener": "screener.token", "registrar": "registrar.token", "desk": "desk.token",
          "predictor": "predictor.token", "eventhub-waker": "eventhub-server-waker.token", "eventhub-alerts": "eventhub-server-alerts.token"}
 SECRET = re.compile(r"\b(df|nf|sc|eh|ds|rg|pd)_[0-9a-f]{16}_[0-9a-f]{64}\b")
@@ -179,6 +179,7 @@ def test_a_failed_revoke_is_exit_5_and_names_the_active_token(E):
 
 def test_existing_file_or_active_token_or_partial_state_refuses_with_exit_3(E):
     E.sdir.mkdir(parents=True)
+    E.sdir.chmod(0o700)
     (E.sdir / "desk.token").write_text("x\n")
     code, out, err = E.run("user", "add", "ana", "--ttl", "30d")
     assert code == 3 and all(E.tokens(binary_of(s)) == [] for s in SERVICES) and (E.sdir / "desk.token").read_text() == "x\n"
@@ -296,3 +297,85 @@ def test_error_text_from_a_service_is_redacted(E, tmp_path):
     p.write_text("#!" + sys.executable + "\nimport sys\nprint('boom ds_' + '0123456789abcdef_' + 'a'*64, file=sys.stderr)\nsys.exit(1)\n")
     code, out, err = E.run("user", "add", "ana", "--ttl", "30d", "--dry-run")
     assert not SECRET.search(out + err) and "ds_0123456789abcdef" not in out + err
+
+
+# ---- review fixes (agy review of ba07487..c655f88)
+def test_desk_is_created_last_so_a_rollback_never_burns_its_name(E):
+    assert SERVICES[-1] == "desk" and [s.name for s in users.SERVICES][-1] == "desk"
+    E.fail = {"eventhub-alerts:create": "exit"}
+    assert E.run("user", "add", "ana", "--ttl", "30d")[0] == 4
+    assert E.tokens("desk") == []
+    E.fail = {}
+    assert E.run("user", "add", "ana", "--ttl", "30d")[0] == 0
+
+
+@pytest.mark.parametrize("bad", ["", "/tmp/x/..", "rel/../x"])
+def test_out_is_validated(E, tmp_path, bad):
+    code, out, err = E.run("user", "add", "ana", "--ttl", "30d", "--out", bad)
+    assert code == 2 and E.tokens("datafeeder") == [] and not E.home.exists()
+
+
+def test_out_refuses_a_symlinked_or_loose_directory(E, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "stage" / "ana").mkdir(parents=True)
+    (tmp_path / "stage" / "ana" / "secrets").symlink_to(real)
+    assert E.run("user", "add", "ana", "--ttl", "30d", "--out", str(tmp_path / "stage"))[0] == 2
+    assert list(real.iterdir()) == [] and E.tokens("datafeeder") == []
+    (tmp_path / "stage" / "ana" / "secrets").unlink()
+    (tmp_path / "stage" / "ana" / "secrets").mkdir(mode=0o755)
+    (tmp_path / "stage" / "ana" / "secrets").chmod(0o755)
+    assert E.run("user", "add", "ana", "--ttl", "30d", "--out", str(tmp_path / "stage"))[0] == 2 and E.tokens("datafeeder") == []
+
+
+def test_already_present_requires_valid_files(E):
+    add_ok(E)
+    (E.sdir / "desk.token").chmod(0o644)
+    assert E.run("user", "add", "ana", "--ttl", "30d")[0] == 3
+
+
+def test_revoke_removes_files_of_services_with_no_active_token(E):
+    add_ok(E)
+    for b in ("datafeeder",):
+        st = json.loads((E.state / f"{b}.json").read_text())
+        st["tokens"][0]["revoked"] = True
+        (E.state / f"{b}.json").write_text(json.dumps(st))
+    assert E.run("user", "revoke", "ana")[0] == 0 and not E.sdir.exists()
+    assert E.run("user", "add", "ana", "--ttl", "30d")[0] == 3       # Desk never reuses its name, the others are free: refused by Desk only
+    # a stale file with no token at all is removed too
+    E.sdir.mkdir(parents=True)
+    (E.sdir / "predictor.token").write_text("x\n")
+    (E.sdir / "predictor.token").chmod(0o600)
+    assert E.run("user", "revoke", "ana")[0] == 0 and not (E.sdir / "predictor.token").exists()
+
+
+def test_unreadable_status_fails_closed_in_revoke_and_rollback(E):
+    add_ok(E)
+    p = E.bin / "newsfeeder"
+    p.write_text("#!" + sys.executable + "\nprint('ana.newsfeeder abcd STATUS=active')\n")
+    code, out, err = E.run("user", "revoke", "ana")
+    assert code == 4 and "newsfeeder" in out + err
+
+
+def test_corrupt_json_list_is_an_error_not_an_empty_list():
+    with pytest.raises(users.UserError):
+        users.parse_list("[WARN] something\n")
+    rows = users.parse_list(json.dumps([{"name": "a.desk", "expires_at": "2099-01-01T00:00:00", "revoked_at": None}]))
+    assert rows[0].status == "active"
+
+
+def test_huge_ttl_is_a_usage_error(E):
+    assert E.run("user", "add", "ana", "--ttl", "9" * 30 + "d")[0] == 2
+
+
+@pytest.mark.parametrize("text", ["token_df_0123456789abcdef01", "x ds_0123456789ab", "pd_abc+def/ghi=jklmnopq.rs", "A" * 60])
+def test_redaction_covers_odd_shapes(text):
+    assert users._redact(text).count("[redacted]") >= 1 and "0123456789ab" not in users._redact(text)
+
+
+def test_post_create_list_failure_keeps_exit_0_and_says_tokens_exist(E):
+    p = E.bin / "desk"
+    orig = p.read_text()
+    p.write_text(orig.replace('if verb == "list":', 'if verb == "list" and (Path(os.environ["FAKE_STATE"]) / "desk.json").exists():\n    print("error: boom", file=sys.stderr); sys.exit(1)\nif verb == "list":'))
+    code, out, err = E.run("user", "add", "ana", "--ttl", "30d")
+    assert code == 0 and "list failed" in out + err and len(E.active("desk", "ana.desk")) == 1 and len(list(E.sdir.glob("*.token"))) == 8

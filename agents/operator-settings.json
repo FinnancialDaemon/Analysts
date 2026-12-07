@@ -55,6 +55,8 @@
       "Bash(finn user revoke *)",
       "Bash(finn user rotate)",
       "Bash(finn user rotate *)",
+      "Bash(finn user)",
+      "Bash(finn user *)",
       "Bash(finn *;*)",
       "Bash(finn *&&*)",
       "Bash(finn *||*)",

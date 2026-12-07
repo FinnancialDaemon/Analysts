@@ -17,6 +17,7 @@ test = ["pytest==9.1.1", "respx==0.23.1"]
 
 [project.scripts]
 analysts = "analysts.cli:main"
+finn = "finn.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -3,10 +3,11 @@ import json
 
 import pytest
 
-from conftest import FakeServer
 from finn.config import Config
 from finn.w7 import W7
 from finn_helpers import finn, jout
+
+from finn_fixtures import FakeServer, fhome, server  # noqa: F401  (fixtures)
 
 pytestmark = pytest.mark.unit
 

@@ -82,6 +82,10 @@ def _other(name, args, config, env, out, err):
     if name in ("fit", "size"):
         from finn import fit, size
         return {"fit": fit, "size": size}[name].run(config, Server(config), args.thesis_ref, args.portfolio, out)
+    if name == "agent-check":
+        from pathlib import Path
+        from finn import agentcheck
+        return agentcheck.run(args.host, Path.cwd(), out)
     if name == "mcp":
         try:
             from finn import mcp_server

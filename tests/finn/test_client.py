@@ -7,6 +7,8 @@ from finn.client import Server, WRITE_ROUTES
 from finn.config import Config
 from finn.errors import FinnError
 
+from finn_fixtures import FakeServer, fhome, server  # noqa: F401  (fixtures)
+
 pytestmark = pytest.mark.unit
 
 

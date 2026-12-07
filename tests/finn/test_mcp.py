@@ -9,6 +9,8 @@ from mcp import Client
 
 from finn import contract, mcp_server, untrusted
 
+from finn_fixtures import FakeServer, fhome, server  # noqa: F401  (fixtures)
+
 pytestmark = pytest.mark.unit
 PROXY_MD = Path(__file__).resolve().parents[3] / "Blueprints" / "docs" / "proxy.md"
 

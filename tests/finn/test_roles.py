@@ -4,6 +4,8 @@ import pytest
 from finn import roles
 from finn_helpers import finn
 
+from finn_fixtures import FakeServer, fhome, server  # noqa: F401  (fixtures)
+
 pytestmark = pytest.mark.unit
 
 

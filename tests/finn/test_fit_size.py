@@ -8,6 +8,8 @@ from finn import fit as fitmod, size as sizemod
 from finn.errors import FinnError
 from finn_helpers import finn, jout
 
+from finn_fixtures import FakeServer, fhome, server  # noqa: F401  (fixtures)
+
 pytestmark = pytest.mark.unit
 
 THESIS = {"thesis_id": "T1", "ticker": "NVDA", "status": "analysis_not_advice", "plan_date": "2026-12-04",

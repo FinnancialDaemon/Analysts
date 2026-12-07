@@ -43,9 +43,10 @@ PROFILE_GROUPS = {
     "analyst": {"thesis": {"draft", "revise", "request-counsel", "withdraw", "shelve", "show", "list"}, "report": {"save", "show", "list"}, "study": {"event-return"},
                 "levels": None, "calc": set(calc.SUBCOMMANDS), "mcp": None, "candidate": {"list", "show", "review"}},
     "counsel": {"counsel": {"record"}, "thesis": {"show", "list"}, "calc": set(calc.SUBCOMMANDS), "mcp": None},
-    # the Operator runs under Claude Code (no waker session); its workspace settings set this variable so the CLI gates it too
-    "operator": {"operator": {"brief", "plan", "ideas", "present", "decide", "recheck", "stale", "expire"}, "candidate": {"list", "show"}, "idea": {"submit", "request", "show", "wait", "list", "card"},
-                 "thesis": {"card", "list", "show"}, "report": {"list", "show"}, "ticker": {"lookup"}, "earnings": {"refresh", "wait"}, "levels": None, "study": None, "calc": None, "mcp": None},
+    # v2.0 (agent-interface.md item 5): the Operator holds NO `analysts` command; its tools are `finn` and `registrar` (W13, W7). The workspace settings still set
+    # ANALYSTS_WAKE_PROFILE=operator so that any `analysts` command run in that session is refused (an empty group fails closed). Lockstep:
+    # agents/operator-settings.json is generated from src/finn/roles.py (python -m finn.adapter --write); tests/finn/test_adapter.py ties the three.
+    "operator": {},
 }
 
 

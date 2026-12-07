@@ -9,6 +9,10 @@ No command accepts a token path, a DSN or a URL. Role gate: FINN_AGENT_ROLE (rol
     status                                             one line per component, no secrets
     agent-check [--host H]                             verifies the generated permissions against canary commands
     mcp                                                read-only MCP server on stdio
+    user add NAME --ttl D [--out DIR] [--dry-run]      OWNER, Server shell: the eight tokens of a user (finn/users.py); role `owner`
+    user revoke NAME [--keep-files] [--dry-run]        OWNER
+    user list [NAME] [--json] [--all]                  OWNER
+    user rotate|audit                                  OWNER, not built (refuse and say why)
 """
 import argparse
 import os
@@ -48,6 +52,22 @@ def build_parser():
     ac = sub.add_parser("agent-check")
     ac.add_argument("--host", default="claude-code")
     sub.add_parser("mcp")
+    u = sub.add_parser("user").add_subparsers(dest="sub", required=True, parser_class=lambda **k: _Parser(allow_abbrev=False, **k))
+    ua = u.add_parser("add")
+    ua.add_argument("name")
+    ua.add_argument("--ttl", default=None)                       # required, no default: checked by users.check_ttl (exit 2 with a clear message)
+    ua.add_argument("--out", default=None)
+    ua.add_argument("--dry-run", action="store_true")
+    ur = u.add_parser("revoke")
+    ur.add_argument("name")
+    ur.add_argument("--keep-files", action="store_true")
+    ur.add_argument("--dry-run", action="store_true")
+    ul = u.add_parser("list")
+    ul.add_argument("name", nargs="?", default=None)
+    ul.add_argument("--json", action="store_true")
+    ul.add_argument("--all", action="store_true")
+    for verb in ("rotate", "audit"):
+        u.add_parser(verb).add_argument("name", nargs="?", default=None)
     return p
 
 
@@ -60,11 +80,19 @@ def main(argv=None, stdin=None, out=None, err=None, env=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     out, err, env = out or sys.stdout, err or sys.stderr, os.environ if env is None else env
     try:
-        args = build_parser().parse_args(argv)
+        try:
+            args = build_parser().parse_args(argv)
+        except FinnError as e:
+            if argv[:1] == ["user"]:
+                e.code = 2                                       # multiuser.md 5.1: 2 = usage or validation error
+            raise
         name = command_name(args)
         role = roles.role_from_env(env)
         if not roles.allows(role, name):
             raise FinnError(f"the {role!r} role may not run `finn {name}` (set by FINN_AGENT_ROLE; unset means the least-privileged role)")
+        if args.cmd == "user":
+            from finn import users
+            return users.run(args, env, out, err)
         config = Config()
         if name in roles.WRITES:
             from finn import writes
@@ -72,7 +100,7 @@ def main(argv=None, stdin=None, out=None, err=None, env=None):
         return _other(name, args, config, env, out, err)
     except FinnError as e:
         err.write(f"error: {e}\n")
-        return 1
+        return getattr(e, "code", 1)
 
 
 def _other(name, args, config, env, out, err):

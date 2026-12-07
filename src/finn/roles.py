@@ -8,6 +8,8 @@ GROUPS = {
     "operator": {"status", "fit", "size", "mcp", "submit", "ticker request", "submissions poll"},
     "scheduler": {"submissions poll"},                       # W11
     "person": {"status", "fit", "size", "mcp", "submit", "ticker request", "submissions poll", "agent-check"},
+    # The Server owner's own shell (R12, E5): `finn user` drives the services' local token CLIs. No agent role holds it and the generated host permissions deny it.
+    "owner": {"user add", "user revoke", "user rotate", "user list", "user audit"},
 }
 # Commands that write to the Server or the Registrar's approval log: host ASK (WR12) and the approval row first.
 WRITES = frozenset({"submit", "ticker request"})

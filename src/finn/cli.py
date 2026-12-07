@@ -76,4 +76,10 @@ def main(argv=None, stdin=None, out=None, err=None, env=None):
 
 
 def _other(name, args, config, env, out, err):
+    if name == "submissions poll":
+        from finn import poll
+        return poll.run(config, Server(config), W7(config.w7_path), out, err)
+    if name == "status":
+        from finn import status
+        return status.run(config, out)
     raise FinnError(f"`finn {name}` is not built yet")

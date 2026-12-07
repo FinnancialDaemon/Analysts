@@ -17,7 +17,8 @@ from urllib.parse import urlsplit
 
 from finn.errors import FinnError
 
-SERVICES = ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar")
+SERVICES = ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar", "localhub")
+SERVER_HUB_PORTS = frozenset({8704, 8804})        # the Server's public EventHub: never a target of a finn write (WR3, D10)
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}\Z")
 

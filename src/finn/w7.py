@@ -67,4 +67,5 @@ class W7:
         return [r for r in rows if r[2] not in FINAL_STATES]
 
 
-FINAL_STATES = frozenset({"done", "approved", "discarded", "rejected", "not_covered", "failed", "expired"})
+# the Desk's own final states (Desk/src/desk/ddl.py); queued and analyzing are open
+FINAL_STATES = frozenset({"approved", "rejected", "discarded", "invalid", "not_covered", "refused_quota"})

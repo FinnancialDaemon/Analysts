@@ -101,3 +101,56 @@ def test_the_client_has_no_write_route_for_the_predictor(fhome, server):
     with pytest.raises(finn.errors.FinnError):
         Server(Config()).post("predictor", "/v1/scores", b"{}")
     assert server.requests == []
+
+
+@pytest.mark.parametrize("version", ["v1.0", "2026.11", "baseline-v1.2.3", "rule_v0"])
+def test_a_dotted_model_version_stays_typed(fhome, server, version):
+    server.routes[("GET", "/predictor/v1/scores/th-1")] = (200, {**SCORE, "model_version": version})
+    body = json.loads(call(mcp_server.build_server(), "predictor_score", {"thesis_id": "th-1"}).content[0].text)
+    assert body["data"]["model_version"] == version and "untrusted_text" not in body["data"]
+
+
+def test_every_predictor_field_name_of_the_spec_stays_typed(fhome, server):
+    score = {**SCORE, "trained_from": "2026-01-01", "trained_through": "2026-11-30", "status": "below_minimum"}
+    model = {"model_version": "v1.0", "kind": "rule_v0", "created_at": "2026-12-01T00:00:00Z", "trained_from": "2026-01-01", "trained_through": "2026-11-30",
+             "sample_size": 140, "status": "ok"}
+    server.routes[("GET", "/predictor/v1/scores/th-1")] = (200, score)
+    server.routes[("GET", "/predictor/v1/models")] = (200, {"models": [model]})
+    mcp = mcp_server.build_server()
+    assert json.loads(call(mcp, "predictor_score", {"thesis_id": "th-1"}).content[0].text)["data"] == score
+    assert json.loads(call(mcp, "predictor_models").content[0].text)["data"] == {"models": [model]}
+
+
+def test_quality_n_a_and_as_of_pass_through(fhome, server):
+    server.routes[("GET", "/predictor/v1/scores/th-1")] = (200, SCORE)
+    body = json.loads(call(mcp_server.build_server(), "predictor_score", {"thesis_id": "th-1"}).content[0].text)
+    assert body["quality"] == "n/a" and body["as_of"] == "2026-12-05T00:00:00Z" and body["status"] == "ok"
+
+
+def test_scores_list_without_a_thesis_id_is_allowed_and_a_bad_one_is_refused_before_a_socket(fhome, server):
+    server.routes[("GET", "/predictor/v1/scores")] = (200, {"scores": []})
+    mcp = mcp_server.build_server()
+    assert not call(mcp, "predictor_scores").is_error and server.requests[-1]["query"] == ""
+    n = len(server.requests)
+    for bad in ("../x", "a b", "x" * 65, ""):
+        assert call(mcp, "predictor_scores", {"thesis_id": bad}).is_error
+    assert len(server.requests) == n
+
+
+def test_advisory_tools_are_exactly_the_predictor_tools_and_only_they_carry_a_label(fhome, server):
+    predictor = {t for t, r in contract.TOOL_ROUTES.items() if r.startswith("/predictor/")}
+    assert predictor == set(contract.ADVISORY_TOOLS)
+    server.routes[("GET", "/datafeeder/v1/symbols")] = (200, {"symbols": []})
+    assert "label" not in json.loads(call(mcp_server.build_server(), "datafeeder_symbols").content[0].text)
+    assert "label" in mcp_server.INSTRUCTIONS
+
+
+def test_finn_status_ignores_an_unconfigured_predictor(fhome, server):
+    import io
+    from finn import status
+    cfg = json.loads((fhome / "config.json").read_text())
+    del cfg["bases"]["predictor"]
+    (fhome / "config.json").write_text(json.dumps(cfg))
+    (fhome / "secrets" / "predictor.token").unlink()
+    out = io.StringIO()
+    assert status.run(Config(), out) == 0 and out.getvalue().count("\n") == len(status.COMPONENTS) and server.requests == []

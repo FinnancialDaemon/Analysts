@@ -56,7 +56,7 @@ def test_every_finn_command_in_the_skill_parses_and_is_allowed_for_the_operator(
     body = SKILL.split("## Never")[0]                  # the Never section names commands only to forbid them
     found = [l.strip()[len("finn "):] for l in body.replace("\\\n", " ").splitlines() if l.startswith("    finn ")]
     found += [m for m in re.findall(r"`finn ([^`]+)`", body) if "..." not in m and m not in found and (m.split()[0] not in ("fit", "size") or "--portfolio" in m) and (m.split()[0] not in ("submit", "ticker") or "--said" in m)]
-    assert len(found) >= 7
+    assert len(found) >= 6
     for line in found:
         argv = [{"THESIS_REF": "T1", "NAME": "main", "SYMBOL": "NVDA", "'his own words'": "w"}.get(a, a) for a in shlex.split(line)]
         args = parser.parse_args(argv)

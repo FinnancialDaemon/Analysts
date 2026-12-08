@@ -373,40 +373,74 @@ def _unlink(path):
         pass
 
 
+class _Pin:
+    """Pins a staging directory: opened once with O_DIRECTORY|O_NOFOLLOW; `check()` refuses if the path now names a different directory (swapped or replaced)."""
+    def __init__(self, d):
+        self.d = d
+        try:
+            self.fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as e:
+            raise UserError(f"{d}: cannot open as a plain directory ({e.strerror}); nothing was changed", 2) from None
+        st = os.fstat(self.fd)
+        self.key = (st.st_dev, st.st_ino)
+
+    def check(self):
+        try:
+            st = os.lstat(self.d)
+        except OSError:
+            st = None
+        if st is None or (st.st_dev, st.st_ino) != self.key or not stat.S_ISDIR(st.st_mode):
+            raise UserError(f"{self.d} changed while finn was working (not the directory it started with); refusing to touch files in it", 2)
+
+    def close(self):
+        os.close(self.fd)
+
+
 def _delete_ours(r, svc, path):
-    """`revoke --out`: delete one of finn's own files and print it; a symlink, a non-regular file or a file with the wrong token prefix is kept."""
+    """`revoke --out`: delete one of finn's own files and print it; kept (and said so) unless it is a regular file, mode 600, with the token prefix; never follows a symlink."""
+    def kept(why):
+        r.out.write(f"{svc.name} kept {path} ({why})\n")
     try:
-        st = os.lstat(path)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return
     except OSError as e:
-        r.out.write(f"{svc.name} kept {path} ({e.strerror})\n")
-        return
-    if not stat.S_ISREG(st.st_mode):
-        r.out.write(f"{svc.name} kept {path} (not a regular file; symlinks are never followed)\n")
-        return
+        return kept("symlink or unreadable: " + (e.strerror or "error"))
     try:
-        with open(path, "rb") as f:
-            ok = f.read(len(svc.prefix) + 1) == (svc.prefix + "_").encode()
-    except OSError:
-        ok = False
-    if not ok:
-        r.out.write(f"{svc.name} kept {path} (not a {svc.prefix}_ token file)\n")
-        return
-    os.unlink(path)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return kept("not a regular file")
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            return kept("mode is not 600")
+        if os.read(fd, len(svc.prefix) + 1) != (svc.prefix + "_").encode():
+            return kept(f"not a {svc.prefix}_ token file")
+    except OSError as e:
+        return kept(e.strerror or "error")
+    finally:
+        os.close(fd)
+    try:
+        os.unlink(path)
+    except OSError as e:
+        return kept(e.strerror or "error")
     r.out.write(f"{svc.name} deleted {path}\n")
 
 
 def _revoke(r, env, user, args):
     d, files = _target_files(env, user, args)
     strict = getattr(args, "out", None) is not None
+    pin = None
     if strict:
         _check_dir(d)
+        pin = _Pin(d) if d.exists() else None
 
-    def drop(s):
+    def drop(s, active=False):
         if args.keep_files or args.dry_run:
             return
-        _delete_ours(r, s, files[s.name]) if strict else _unlink(files[s.name])
+        if not strict:
+            return _unlink(files[s.name])
+        if active and pin is not None:                       # only a file of a token revoked in THIS run
+            pin.check()
+            _delete_ours(r, s, files[s.name])
     r.locate(SERVICES)
     failed = 0
     for s in SERVICES:
@@ -425,7 +459,7 @@ def _revoke(r, env, user, args):
             continue
         if not any(x.status == "active" for x in rows):
             r.out.write(f"{s.name} revoke skipped none active\n")
-            drop(s)                                              # a file of a dead or absent token is useless and would block a new add
+            drop(s)                                              # (legacy mode only) a file of a dead or absent token is useless and would block a new add
             continue
         if args.dry_run:
             r.out.write(f"{s.name} revoke would run: {s.binary} {' '.join(s.glob + (s.group,))} revoke {name}\n")
@@ -436,7 +470,14 @@ def _revoke(r, env, user, args):
             failed += 1
             continue
         r.out.write(f"{s.name} revoke ok\n")
-        drop(s)
+        try:
+            drop(s, True)
+        except UserError as e:
+            r.err.write(f"{e}\n")
+            failed += 1
+            break
+    if pin is not None:
+        pin.close()
     if not args.dry_run and not args.keep_files and not strict:
         _rmdirs([d, d.parent])
     if r.hung:
@@ -548,6 +589,31 @@ def _rotate(r, env, user, args):
         rows = [x for x in r.list_rows(s) if x.name == f"{user}.{s.name}"]
         if not any(x.status == "active" for x in rows):
             raise UserError(f"{s.name}: {user}.{s.name} has no active token (nothing was changed)", 3)
+    pin = _Pin(d)
+    try:
+        return _rotate_run(r, user, args, d, files, tmp, pin)
+    finally:
+        pin.close()
+
+
+def _install(r, d, files, tmp, rotated, pin):
+    """Rename the `.new` file of every service in `rotated` over its final name; one failure never stops the rest and is always reported. Returns the failed names."""
+    bad = []
+    try:
+        pin.check()
+    except UserError as e:
+        r.err.write(f"{e}\n")
+        return [s.name for s in rotated]
+    for s in rotated:
+        try:
+            os.replace(tmp[s.name], files[s.name])
+        except OSError as e:
+            bad.append(s.name)
+            r.err.write(f"{s.name}: could not install the new token file ({e.strerror}); the NEW token is in {tmp[s.name]} (not removed), the old file {files[s.name]} is unchanged\n")
+    return bad
+
+
+def _rotate_run(r, user, args, d, files, tmp, pin):
     done = []
     for s in SERVICES:
         code, _o, stderr = r.call(s, "rotate", f"{user}.{s.name}", "--grace", args.grace, "--file", str(tmp[s.name]))
@@ -558,18 +624,22 @@ def _rotate(r, env, user, args):
         refused = code not in (0, HUNG) and "unrecognized arguments" in stderr
         reason = r.reason(stderr) if code else "the new token file is missing, not a regular file, not mode 600 or has the wrong prefix"
         r.out.write(f"{s.name} rotate FAILED {reason}\n")
-        for p in tmp.values():
-            _unlink(p)                                       # a service may have written its file before failing; never leave a live token in a stray file
+        _unlink(tmp[s.name])                                 # this call created it (none existed before); the service did not rotate, so the old token stays
         if refused:
             r.err.write(f"{s.name}: its CLI has no `rotate --grace --file` yet (unrecognized arguments); finn refuses\n")
-        if done:
-            r.err.write(f"rotation stopped at {s.name}; the old token files are unchanged and the temporary files are deleted. "
-                        f"Already rotated: {', '.join(x.name for x in done)}: for those services BOTH the old and the new token stay valid until the grace "
-                        f"({args.grace}) ends, and the new token is no longer on disk; run `finn user rotate {user}` again to get fresh tokens\n")
-            return 4
-        r.err.write(f"{s.name} was the first service; nothing was rotated\n")
-        return 3 if refused else 4
-    for s in SERVICES:
-        os.replace(tmp[s.name], files[s.name])
+        if not done:
+            r.err.write(f"{s.name} was the first service; nothing was rotated\n")
+            return 3 if refused else 4
+        bad = _install(r, d, files, tmp, done, pin)
+        on_new = [x.name for x in done if x.name not in bad]
+        old = [x.name for x in SERVICES if x.name not in on_new]
+        r.err.write(f"rotation stopped at {s.name}. Now on the NEW token (file replaced; the old token dies when the grace {args.grace} ends): {', '.join(on_new) or 'none'}. "
+                    f"Still on the OLD token: {', '.join(old)}. Run `finn user rotate {user}` again to rotate the rest "
+                    f"(the services already rotated will get yet another token, which is harmless)\n")
+        return 4
+    bad = _install(r, d, files, tmp, done, pin)
+    if bad:
+        r.err.write(f"rotation finished at the services but {', '.join(bad)} could not be installed (see above); run `finn user rotate {user}` again after fixing it\n")
+        return 4
     r.out.write(f"user {user}: eight tokens rotated, files in {d} replaced (mode 600, never shown); the old tokens stay valid for {args.grace}\n")
     return 0

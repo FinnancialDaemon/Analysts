@@ -312,6 +312,28 @@ def test_revoke_out_keep_files_and_dry_run_touch_nothing(E, tmp_path):
     assert len(list(d.glob("*.token"))) == 8
 
 
+def test_revoke_out_keeps_files_of_services_with_no_active_token_and_loose_modes(E, tmp_path, monkeypatch):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    st = json.loads((E.state / "datafeeder.json").read_text())
+    st["tokens"][0]["revoked"] = True
+    (E.state / "datafeeder.json").write_text(json.dumps(st))
+    (d / "newsfeeder.token").chmod(0o644)
+    real = users.os.unlink
+
+    def flaky(path, *a, **k):
+        if str(path).endswith("screener.token"):
+            raise OSError(1, "Operation not permitted")
+        return real(path, *a, **k)
+    monkeypatch.setattr(users.os, "unlink", flaky)
+    code, out, err = E.run("user", "revoke", "ana", "--out", str(out_dir))
+    assert code == 0 and all(E.active(binary_of(s_), f"ana.{s_}") == [] for s_ in SERVICES)       # the failing unlink did not abort the revokes
+    left = sorted(p.name for p in d.iterdir())
+    assert left == sorted(["datafeeder.token", "newsfeeder.token", "screener.token"])
+    assert "kept" in out and "Operation not permitted" in out and out.count("deleted ") == 5
+
+
 def test_revoke_out_symlinked_directory_is_refused_up_front(E, tmp_path):
     real = tmp_path / "real"
     real.mkdir()
@@ -393,7 +415,7 @@ def test_rotate_replaces_all_eight_files_only_after_all_services_rotated(E, tmp_
     assert any(l.startswith("eventhub tokens rotate ana.eventhub-alerts ") for l in log)
 
 
-def test_rotate_failure_deletes_temp_files_keeps_old_and_says_what_stays_valid(E, tmp_path):
+def test_rotate_failure_installs_the_services_already_rotated_and_reports(E, tmp_path):
     out_dir = tmp_path / "stage"
     add_ok(E, "--out", str(out_dir))
     d = out_dir / "ana" / "secrets"
@@ -401,9 +423,46 @@ def test_rotate_failure_deletes_temp_files_keeps_old_and_says_what_stays_valid(E
     E.fail = {"predictor:rotate": "exit"}
     code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))
     assert code == 4 and "predictor" in out + err
-    assert snapshot(d) == before
+    after = snapshot(d)
+    assert sorted(after) == sorted(FILES.values())                       # no .new left anywhere
+    for s_ in ("datafeeder", "newsfeeder", "screener", "registrar"):     # rotated before the failure: only the new token is valid after grace
+        assert after[FILES[s_]] != before[FILES[s_]]
+    for s_ in ("predictor", "eventhub-waker", "eventhub-alerts", "desk"):
+        assert after[FILES[s_]] == before[FILES[s_]]
     msg = out + err
-    assert "datafeeder" in msg and "both" in msg.lower() and "grace" in msg.lower()
+    assert "NEW token" in msg and "OLD token" in msg and "finn user rotate" in msg and "datafeeder" in msg and "desk" in msg
+    assert not SECRET.search(msg)
+
+
+def test_rotate_install_failure_is_per_service_and_never_silent(E, tmp_path, monkeypatch):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    before = snapshot(d)
+    real = users.os.replace
+
+    def flaky(src, dst):
+        if str(dst).endswith("screener.token"):
+            raise OSError(13, "Permission denied")
+        return real(src, dst)
+    monkeypatch.setattr(users.os, "replace", flaky)
+    code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))
+    assert code == 4 and "screener" in out + err and "screener.token.new" in out + err
+    after = snapshot(d)
+    assert after["screener.token"] == before["screener.token"] and "screener.token.new" in after
+    assert all(after[FILES[s_]] != before[FILES[s_]] for s_ in SERVICES if s_ != "screener")
+
+
+def test_a_swapped_directory_is_refused(tmp_path):
+    d = tmp_path / "secrets"
+    d.mkdir()
+    pin = users._Pin(d)
+    pin.check()
+    d.rename(tmp_path / "moved")
+    d.mkdir()
+    with pytest.raises(users.UserError):
+        pin.check()
+    pin.close()
 
 
 def test_rotate_unrecognized_arguments_refuses_and_names_the_service(E, tmp_path):
@@ -424,7 +483,9 @@ def test_rotate_timeout_names_the_service_and_cleans_up(E, tmp_path):
     before = snapshot(d)
     E.fail = {"screener:rotate": "sleep"}
     code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir), "--timeout", "1")
-    assert code == 4 and "screener" in out + err and "timed out" in out + err and snapshot(d) == before
+    after = snapshot(d)
+    assert code == 4 and "screener" in out + err and "timed out" in out + err and sorted(after) == sorted(FILES.values())
+    assert after["datafeeder.token"] != before["datafeeder.token"] and after["screener.token"] == before["screener.token"]
 
 
 def test_rotate_validates_grace_and_state(E, tmp_path):

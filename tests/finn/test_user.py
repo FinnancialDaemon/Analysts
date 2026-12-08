@@ -74,15 +74,17 @@ def test_valid_names(name):
     assert users.check_user(name) == name
 
 
-@pytest.mark.parametrize("name", ["", "Ana", "a.b", "a_b", "-a", "a" * 30, "owner", "admin", "finn", "desk", "registrar", "eventhub-waker", "waker", "analysts", "mcp", "test"])
+@pytest.mark.parametrize("name", ["", "Ana", "a.b", "a_b", "-a", "a" * 30, "owner", "admin", "finn", "desk", "registrar", "eventhub-waker", "waker", "analysts", "mcp", "test", "predictor", "proxy", "hub", "a" * 25])
 def test_invalid_and_reserved_names(name):
     with pytest.raises(users.UserError):
         users.check_user(name)
 
 
 def test_combined_length_names_the_shortest_failing_service(E):
-    code, out, err = E.run("user", "add", "a" * 26, "--ttl", "30d")
-    assert code == 2 and "eventhub-alerts" in err and E.tokens("datafeeder") == []        # 26 + len(".eventhub-alerts") > 40
+    code, out, err = E.run("user", "add", "a" * 25, "--ttl", "30d")
+    assert code == 2 and E.tokens("datafeeder") == []                                     # 25 characters is over the limit
+    with pytest.raises(users.UserError, match="eventhub-alerts"):
+        users.check_lengths("a" * 26)                                                       # 26 + len(".eventhub-alerts") > 40
     assert E.run("user", "add", "a" * 24, "--ttl", "30d", "--dry-run")[0] == 0
 
 
@@ -269,14 +271,216 @@ def test_list_hides_revoked_unless_all(E):
     assert json.loads(E.run("user", "list", "--json", "--all")[1])["ana"]["desk"]["status"] == "revoked"
 
 
-# ---- not built
-@pytest.mark.parametrize("cmd", ["rotate", "audit"])
-def test_rotate_and_audit_refuse_and_name_what_is_missing(E, cmd):
+# ---- bullet 2: revoke --out deletes only finn's own files
+def test_revoke_out_deletes_only_the_eight_files_and_prints_each(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    (d / "notes.txt").write_text("mine\n")
+    code, out, err = E.run("user", "revoke", "ana", "--out", str(out_dir))
+    assert code == 0 and all(E.active(binary_of(s), f"ana.{s}") == [] for s in SERVICES)
+    assert [p.name for p in d.iterdir()] == ["notes.txt"]
+    for fn in FILES.values():
+        assert f"deleted {d / fn}" in out
+    assert d.is_dir() and out.count("deleted ") == 8
+
+
+def test_revoke_out_refuses_symlinks_and_foreign_content(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    (d / "desk.token").unlink()
+    target = tmp_path / "precious"
+    target.write_text("keep\n")
+    (d / "desk.token").symlink_to(target)
+    (d / "screener.token").write_text("not a token at all\n")
+    (d / "screener.token").chmod(0o600)
+    code, out, err = E.run("user", "revoke", "ana", "--out", str(out_dir))
+    assert target.read_text() == "keep\n" and (d / "desk.token").is_symlink()
+    assert (d / "screener.token").read_text() == "not a token at all\n"
+    assert "deleted " + str(d / "desk.token") not in out and "deleted " + str(d / "screener.token") not in out
+    assert out.count("deleted ") == 6 and "kept" in out
+
+
+def test_revoke_out_keep_files_and_dry_run_touch_nothing(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    E.run("user", "revoke", "ana", "--out", str(out_dir), "--dry-run")
+    assert len(list(d.glob("*.token"))) == 8
+    E.run("user", "revoke", "ana", "--out", str(out_dir), "--keep-files")
+    assert len(list(d.glob("*.token"))) == 8
+
+
+def test_revoke_out_symlinked_directory_is_refused_up_front(E, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "stage" / "ana").mkdir(parents=True)
+    (tmp_path / "stage" / "ana" / "secrets").symlink_to(real)
     add_ok(E)
-    before = E.argv_log()
-    code, out, err = E.run("user", cmd, "ana")
-    assert code == 1 and ("--file" in err or "audit" in err)
-    assert E.argv_log() == before
+    code, out, err = E.run("user", "revoke", "ana", "--out", str(tmp_path / "stage"))
+    assert code == 2 and E.active("datafeeder", "ana.datafeeder")
+
+
+# ---- bullet 3: --timeout
+def test_timeout_flag_validation(E):
+    for bad in ("0", "-1", "abc", "nan", "inf"):
+        assert E.run("user", "add", "ana", "--ttl", "30d", "--timeout", bad)[0] == 2
+    assert E.tokens("datafeeder") == []
+
+
+def test_timeout_during_add_rolls_back_and_names_the_service(E):
+    E.fail = {"screener:create": "sleep"}
+    code, out, err = E.run("user", "add", "ana", "--ttl", "30d", "--timeout", "1")
+    assert code == 4 and "screener" in out + err and "timed out" in out + err
+    assert E.active("datafeeder", "ana.datafeeder") == [] and E.active("newsfeeder", "ana.newsfeeder") == []
+    assert not any(E.sdir.glob("*.token")) if E.sdir.exists() else True
+
+
+def test_timeout_in_the_preflight_changes_nothing(E):
+    E.fail = {"desk:list": "sleep"}
+    code, out, err = E.run("user", "add", "ana", "--ttl", "30d", "--timeout", "1")
+    assert code == 3 and "desk" in err and "timed out" in err and E.tokens("datafeeder") == []
+
+
+def test_timeout_unset_means_no_timeout_and_a_generous_one_is_harmless(E):
+    assert E.run("user", "add", "ana", "--ttl", "30d", "--timeout", "60")[0] == 0
+    assert "--timeout" not in E.argv_log()
+
+
+def test_timeout_on_revoke_stops_and_names_the_service(E):
+    add_ok(E)
+    E.fail = {"newsfeeder:revoke": "sleep"}
+    code, out, err = E.run("user", "revoke", "ana", "--timeout", "1")
+    assert code == 4 and "newsfeeder" in out + err and "timed out" in out + err
+    assert E.active("newsfeeder", "ana.newsfeeder") and E.active("screener", "ana.screener")     # stopped: later services untouched
+
+
+# ---- bullet 4: the config block
+def test_add_prints_the_eight_line_config_block_without_a_secret(E):
+    code, out, err = add_ok(E)
+    ports = {"datafeeder": 8703, "newsfeeder": 8701, "screener": 8705, "registrar": 8707, "predictor": 8708, "eventhub-waker": 8704, "eventhub-alerts": 8704, "desk": 8706}
+    lines = [l for l in out.splitlines() if re.match(r"^(%s)\s+http://" % "|".join(SERVICES), l)]
+    assert len(lines) == 8 and [l.split()[0] for l in lines] == SERVICES
+    for l in lines:
+        name, url, path = l.split()
+        assert url == f"http://127.0.0.1:{ports[name]}" and "/v1" not in url and path == str(E.sdir / FILES[name])
+    assert len({l.index("http://") for l in lines}) == 1 and len({l.index("/", l.index("http://") + 8 + 14) for l in lines}) >= 1
+    assert out.splitlines()[-8:] == lines and not SECRET.search(out)
+
+
+# ---- bullet 5: rotate and audit
+def snapshot(d):
+    return {p.name: p.read_text() for p in d.iterdir()}
+
+
+def test_rotate_replaces_all_eight_files_only_after_all_services_rotated(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    before = snapshot(d)
+    code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))
+    assert code == 0, (out, err)
+    after = snapshot(d)
+    assert sorted(after) == sorted(FILES.values())
+    assert all(after[k] != before[k] for k in before)
+    for p in d.iterdir():
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600 and p.read_text().strip() not in out + err + E.argv_log()
+    assert not SECRET.search(out + err + E.argv_log())
+    log = [l for l in E.argv_log().splitlines() if " rotate " in l]
+    assert len(log) == 8 and all("--grace 1h --file " + str(d) in l for l in log)
+    assert any(l.startswith("registrar --plane hub token rotate ana.registrar --grace 1h --file") for l in log)
+    assert any(l.startswith("eventhub tokens rotate ana.eventhub-alerts ") for l in log)
+
+
+def test_rotate_failure_deletes_temp_files_keeps_old_and_says_what_stays_valid(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    before = snapshot(d)
+    E.fail = {"predictor:rotate": "exit"}
+    code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))
+    assert code == 4 and "predictor" in out + err
+    assert snapshot(d) == before
+    msg = out + err
+    assert "datafeeder" in msg and "both" in msg.lower() and "grace" in msg.lower()
+
+
+def test_rotate_unrecognized_arguments_refuses_and_names_the_service(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    before = snapshot(d)
+    E.fail = {"datafeeder:rotate": "unrec"}
+    code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))
+    assert code == 3 and "datafeeder" in err and "unrecognized" in err
+    assert snapshot(d) == before and sorted(p.name for p in d.iterdir()) == sorted(FILES.values())
+
+
+def test_rotate_timeout_names_the_service_and_cleans_up(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    d = out_dir / "ana" / "secrets"
+    before = snapshot(d)
+    E.fail = {"screener:rotate": "sleep"}
+    code, out, err = E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir), "--timeout", "1")
+    assert code == 4 and "screener" in out + err and "timed out" in out + err and snapshot(d) == before
+
+
+def test_rotate_validates_grace_and_state(E, tmp_path):
+    out_dir = tmp_path / "stage"
+    add_ok(E, "--out", str(out_dir))
+    for bad in (None, "0d", "2d", "25h", "abc"):
+        args = ["user", "rotate", "ana", "--out", str(out_dir)] + (["--grace", bad] if bad else [])
+        assert E.run(*args)[0] == 2
+    assert " rotate " not in E.argv_log()
+    code, out, err = E.run("user", "rotate", "bob", "--grace", "1h", "--out", str(out_dir))
+    assert code == 3 and " rotate " not in E.argv_log()                                   # no files, no tokens: nothing to rotate
+    d = out_dir / "ana" / "secrets"
+    (d / "desk.token.new").write_text("x\n")
+    assert E.run("user", "rotate", "ana", "--grace", "1h", "--out", str(out_dir))[0] == 3  # a stale temp file is never overwritten
+    assert " rotate " not in E.argv_log()
+
+
+def test_rotate_default_dir_is_the_finn_home_like_add(E):
+    add_ok(E)
+    assert E.run("user", "rotate", "ana", "--grace", "1h")[0] == 0
+
+
+def test_audit_normalises_the_services_keys(E):
+    add_ok(E)
+    code, out, err = E.run("user", "audit", "ana", "--json")
+    data = json.loads(out)
+    assert code == 0 and list(data) == SERVICES
+    for s in SERVICES:
+        (row,) = data[s]
+        assert set(row) == {"name", "status", "expires", "calls", "last_used"} and row["name"] == f"ana.{s}"
+        assert row["status"] == "active" and row["expires"].startswith("2027-02-01") and row["calls"] == 3
+        assert row["last_used"] is None if s == "predictor" else row["last_used"].startswith("2026-12-01")
+    assert "audit --user ana --json" in E.argv_log() and not SECRET.search(out)
+    code, out, err = E.run("user", "audit", "ana")
+    assert code == 0 and "ana.desk" in out and "last_used" in out and not out.lstrip().startswith("{")
+
+
+def test_audit_tolerates_missing_keys_and_odd_shapes(E):
+    add_ok(E)
+    p = E.bin / "newsfeeder"
+    p.write_text("#!" + sys.executable + "\nimport json\nprint(json.dumps({'tokens': [{'name': 'ana.newsfeeder', 'revoked_at': '2026-01-01'}, 'junk', {'nope': 1}]}))\n")
+    data = json.loads(E.run("user", "audit", "ana", "--json")[1])
+    assert data["newsfeeder"] == [{"name": "ana.newsfeeder", "status": "revoked", "expires": None, "calls": None, "last_used": None}]
+
+
+def test_audit_failures_unrecognized_and_timeout(E):
+    add_ok(E)
+    E.fail = {"desk:audit": "exit"}
+    code, out, err = E.run("user", "audit", "ana", "--json")
+    assert code == 4 and "desk" in out + err and "newsfeeder" in out
+    E.fail = {"screener:audit": "unrec"}
+    code, out, err = E.run("user", "audit", "ana")
+    assert code == 3 and "screener" in err and "unrecognized" in err
+    E.fail = {"newsfeeder:audit": "sleep"}
+    code, out, err = E.run("user", "audit", "ana", "--timeout", "1")
+    assert code == 4 and "newsfeeder" in out + err and "timed out" in out + err and "screener" not in out
 
 
 # ---- guards
@@ -289,7 +493,7 @@ def test_finn_user_writes_only_inside_the_users_directory(E, tmp_path):
 
 def test_no_shell_no_env_secrets_no_network_in_source():
     src = (users.__file__ and open(users.__file__).read())
-    assert "shell=True" not in src and "os.system" not in src and "urllib" not in src and "socket" not in src and "http" not in src.replace("--plane hub", "")
+    assert "shell=True" not in src and "os.system" not in src and "urllib" not in src and "socket" not in src and "http" not in src.replace("--plane hub", "").replace("http://127.0.0.1:", "")
 
 
 def test_error_text_from_a_service_is_redacted(E, tmp_path):

@@ -29,6 +29,10 @@ name = rest[1] if len(rest) > 1 else None
 key = (name.split(".", 1)[1] if name and "." in name else "") + ":" + verb
 def failing(mode):
     return fail.get(key) == mode or fail.get(binary + ":" + verb) == mode
+if failing("sleep"):
+    import time; time.sleep(30)
+if failing("unrec"):
+    print("error: unrecognized arguments: --file", file=sys.stderr); sys.exit(2)
 if verb == "list":
     for t in state["tokens"]:
         status = "revoked" if t["revoked"] else "active"
@@ -56,6 +60,31 @@ elif verb == "revoke":
     if not hit:
         print("error: no active token with that name", file=sys.stderr); sys.exit(1)
     hit[0]["revoked"] = True; save(); print("revoked " + hit[0]["id"])
+elif verb == "rotate":
+    if failing("exit"):
+        print("error: simulated rotate failure", file=sys.stderr); sys.exit(1)
+    grace, f = opt("--grace"), opt("--file")
+    if not grace or not f:
+        print("error: --grace and --file are required", file=sys.stderr); sys.exit(2)
+    hit = [t for t in state["tokens"] if t["name"] == name and not t["revoked"]]
+    if not hit:
+        print("error: no active token with that name", file=sys.stderr); sys.exit(1)
+    secret = {prefix!r} + "_" + secrets.token_hex(8) + "_" + secrets.token_hex(32)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.write(fd, (secret + "\n").encode()); os.close(fd)
+    state["tokens"].append({{"name": name, "id": secrets.token_hex(8), "revoked": False, "scopes": hit[0]["scopes"], "grace": grace, "glob": glob}})
+    save(); print(f)
+elif verb == "audit":
+    user = opt("--user")
+    if failing("exit"):
+        print("error: simulated audit failure", file=sys.stderr); sys.exit(1)
+    desk = binary == "desk"
+    rows = []
+    for t in state["tokens"]:
+        if t["name"].startswith(user + "."):
+            rows.append({{"name": t["name"], "status": "revoked" if t["revoked"] else "active", ("expires_at" if desk else "expires"): "2027-02-01T00:00:00Z",
+                          ("call_count" if desk else "calls"): 3, **({{}} if binary == "predictor" else {{("last_used_at" if desk else "last_used"): "2026-12-01T10:00:00Z"}})}})
+    print(json.dumps(rows))
 else:
     print("error: unsupported in fake", file=sys.stderr); sys.exit(2)
 '''

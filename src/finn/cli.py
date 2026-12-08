@@ -9,10 +9,11 @@ No command accepts a token path, a DSN or a URL. Role gate: FINN_AGENT_ROLE (rol
     status                                             one line per component, no secrets
     agent-check [--host H]                             verifies the generated permissions against canary commands
     mcp                                                read-only MCP server on stdio
-    user add NAME --ttl D [--out DIR] [--dry-run]      OWNER, Server shell: the eight tokens of a user (finn/users.py); role `owner`
-    user revoke NAME [--keep-files] [--dry-run]        OWNER
+    user add NAME --ttl D [--out DIR] [--dry-run] [--timeout S]   OWNER, Server shell: the eight tokens of a user (finn/users.py); role `owner`
+    user revoke NAME [--out DIR] [--keep-files] [--dry-run] [--timeout S]   OWNER; with --out deletes only finn's own files there
     user list [NAME] [--json] [--all]                  OWNER
-    user rotate|audit                                  OWNER, not built (refuse and say why)
+    user rotate NAME --grace D [--out DIR] [--timeout S]   OWNER
+    user audit NAME [--json] [--timeout S]             OWNER
 """
 import argparse
 import os
@@ -28,6 +29,16 @@ from finn.w7 import W7
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise FinnError(f"usage: {message}")
+
+
+def _seconds(text):
+    try:
+        v = float(text)
+    except ValueError:
+        v = 0.0
+    if not 0 < v < float("inf"):
+        raise argparse.ArgumentTypeError("--timeout must be a positive number of seconds")
+    return v
 
 
 def build_parser():
@@ -58,16 +69,26 @@ def build_parser():
     ua.add_argument("--ttl", default=None)                       # required, no default: checked by users.check_ttl (exit 2 with a clear message)
     ua.add_argument("--out", default=None)
     ua.add_argument("--dry-run", action="store_true")
+    ua.add_argument("--timeout", type=_seconds, default=None)    # opt-in, seconds per service call
     ur = u.add_parser("revoke")
     ur.add_argument("name")
     ur.add_argument("--keep-files", action="store_true")
     ur.add_argument("--dry-run", action="store_true")
+    ur.add_argument("--out", default=None)                       # with --out, delete only finn's own eight files there (prefix-checked, printed)
+    ur.add_argument("--timeout", type=_seconds, default=None)
     ul = u.add_parser("list")
     ul.add_argument("name", nargs="?", default=None)
     ul.add_argument("--json", action="store_true")
     ul.add_argument("--all", action="store_true")
-    for verb in ("rotate", "audit"):
-        u.add_parser(verb).add_argument("name", nargs="?", default=None)
+    uo = u.add_parser("rotate")
+    uo.add_argument("name")
+    uo.add_argument("--grace", default=None)                     # required, at most 1d: checked by users.check_grace
+    uo.add_argument("--out", default=None)
+    uo.add_argument("--timeout", type=_seconds, default=None)
+    ud = u.add_parser("audit")
+    ud.add_argument("name")
+    ud.add_argument("--json", action="store_true")
+    ud.add_argument("--timeout", type=_seconds, default=None)
     return p
 
 

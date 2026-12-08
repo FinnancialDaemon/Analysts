@@ -5,8 +5,10 @@ It drives each service's OWN local token CLI (found on PATH, run as an argv list
 receives it (the services' stdout is not shown, only a redacted last stderr line on failure), never puts it in argv, the environment or a database, and
 only reads the first characters of the file to check its prefix. `--ttl` is required (D19) and max 90 days (E1). No network call is made.
 
-Not built (each needs an owner answer, see QUESTIONS in the build report): `rotate` (the services' `rotate` has no `--file`) and `audit` (no `--json`/`--user`
-on the services' audit). They refuse and say so.
+`rotate USER --grace D [--out DIR]` runs `<service> tokens|token rotate NAME --grace D --file TEMP` (TEMP next to the target, created by the service) on all eight and
+renames the temp files over the final ones only after every service rotated; `audit USER [--json]` runs `<service> tokens|token audit --user NAME --json` and
+normalises the keys. A service that answers "unrecognized arguments" is refused by name. `--timeout S` (opt-in, per service call) stops, rolls back and names the
+service that hung. `revoke --out DIR` deletes only finn's own files in DIR (known names, token prefix, no symlinks) and prints each.
 Exit codes (multiuser.md 5.1): 0 done or nothing to do; 2 usage or validation (nothing changed); 3 refused because of existing state or a missing service CLI
 (nothing changed); 4 a service failed and rollback ran; 5 a service failed and rollback was incomplete.
 """
@@ -36,9 +38,10 @@ SERVICES = (
     Svc("desk", "desk", (), "tokens", None, "ds", "desk.token", False),                                    # `submit` is fixed; names are unique forever (revoked ones too)
 )
 BY_NAME = {s.name: s for s in SERVICES}
-USER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,28}\Z")
+USER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}\Z")
 RESERVED = frozenset({"analysts", "waker", "eventhub-manual", "mcp", "owner", "admin", "finn", "test",
-                      "desk", "registrar", "screener", "datafeeder", "newsfeeder", "eventhub-waker", "eventhub-alerts"})
+                      "desk", "registrar", "screener", "datafeeder", "newsfeeder", "eventhub-waker", "eventhub-alerts",
+                      "predictor", "proxy", "hub"})
 MAX_NAME = 40                                            # the services' own limit on a whole token name (multiuser.md section 2)
 MAX_TTL = timedelta(days=90)                             # E1
 TTL_RE = re.compile(r"^([1-9][0-9]*)([dhm])\Z")
@@ -46,6 +49,10 @@ STATUSES = ("active", "expired", "revoked")
 ANY_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)+\Z")
 REDACT = re.compile(r"(?:df|nf|sc|eh|ds|rg|pd)_[A-Za-z0-9_\-+/=.]{8,}|[A-Za-z0-9_\-+/=]{40,}")
 Row = namedtuple("Row", "name status expires calls")
+PORTS = {"datafeeder": 8703, "newsfeeder": 8701, "screener": 8705, "registrar": 8707, "predictor": 8708, "eventhub-waker": 8704, "eventhub-alerts": 8704, "desk": 8706}
+GRACE_RE = re.compile(r"^([1-9][0-9]*)([dhm])\Z")
+MAX_GRACE = timedelta(days=1)
+HUNG = 124                                               # the exit code r.call reports for a service call that hit --timeout
 
 
 class UserError(FinnError):
@@ -56,7 +63,7 @@ class UserError(FinnError):
 
 def check_user(name):
     if not isinstance(name, str) or not USER_RE.match(name):
-        raise UserError("the user name must be 1 to 29 characters of a-z, 0-9 and '-', starting with a letter or digit (no '.', no '_')", 2)
+        raise UserError("the user name must be 1 to 24 characters of a-z, 0-9 and '-', starting with a letter or digit (no '.', no '_')", 2)
     if name in RESERVED:
         raise UserError(f"the user name {name!r} is reserved", 2)
     return name
@@ -87,10 +94,12 @@ def _redact(text):
 
 
 class _Run:
-    def __init__(self, env, out, err):
+    def __init__(self, env, out, err, timeout=None):
         self.env = {k: v for k, v in env.items() if k != "FINN_AGENT_ROLE"}
         self.out, self.err = out, err
         self.bins = {}
+        self.timeout = timeout
+        self.hung = None                                     # the service whose call hit --timeout
 
     def locate(self, services):
         missing = [s.binary for s in services if shutil.which(s.binary, path=self.env.get("PATH", "")) is None]
@@ -100,7 +109,11 @@ class _Run:
 
     def call(self, svc, *args):
         argv = [self.bins[svc.binary], *svc.glob, svc.group, *args]
-        p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env, check=False)
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=self.env, check=False, timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            self.hung = svc.name
+            return HUNG, "", f"{svc.name} timed out after {self.timeout:g} s (the service did not answer; --timeout)"
         return p.returncode, p.stdout, p.stderr
 
     def reason(self, stderr):
@@ -208,17 +221,35 @@ def _mkdirs(target):
     return made
 
 
+def check_timeout(value):
+    if value is None:
+        return None
+    if not isinstance(value, float) or not 0 < value < float("inf"):
+        raise UserError("--timeout must be a positive number of seconds", 2)
+    return value
+
+
+def check_grace(grace):
+    m = GRACE_RE.match(grace or "")
+    if not m:
+        raise UserError("--grace is required (for example 1h, 30m, 1d; at most 1d)", 2)
+    delta = timedelta(**{{"d": "days", "h": "hours", "m": "minutes"}[m.group(2)]: min(int(m.group(1)), 10**6)})
+    if delta > MAX_GRACE:
+        raise UserError("--grace is at most 1d", 2)
+    return grace
+
+
 def run(args, env, out, err):
     action = args.sub
-    if action in ("rotate", "audit"):
-        if action == "rotate":
-            raise FinnError("`finn user rotate` is not built: the services' `tokens rotate` has no --file, so the new token would have to cross a pipe into finn "
-                            "(multiuser.md 5.5 fallback, against E1); it needs the owner's answer (QUESTION)")
-        raise FinnError("`finn user audit` is not built: the services' `tokens audit` has no --json or --user and their text formats differ; it needs the owner's answer (QUESTION)")
-    r = _Run(env, out, err)
+    r = _Run(env, out, err, check_timeout(getattr(args, "timeout", None)))
     if action == "list":
         return _list(r, args)
     user = check_user(args.name)
+    if action == "rotate":
+        check_grace(args.grace)
+        return _rotate(r, env, user, args)
+    if action == "audit":
+        return _audit(r, user, args)
     if action == "add":
         check_lengths(user)
         check_ttl(args.ttl)
@@ -282,6 +313,11 @@ def _add(r, env, user, args):
     for s in SERVICES:
         row = final[s.name]
         r.out.write(f"  {user}.{s.name}  {row.status if row else 'unknown'}  expires {row.expires if row and row.expires else '-'}  file {files[s.name]}\n")
+    w1 = max(len(s.name) for s in SERVICES)
+    urls = {s.name: f"http://127.0.0.1:{PORTS[s.name]}" for s in SERVICES}
+    w2 = max(len(u) for u in urls.values())
+    for s in SERVICES:                                       # for the owner to copy by hand; never a token value
+        r.out.write(f"{s.name:<{w1}}  {urls[s.name]:<{w2}}  {files[s.name]}\n")
     return 0
 
 
@@ -337,11 +373,45 @@ def _unlink(path):
         pass
 
 
+def _delete_ours(r, svc, path):
+    """`revoke --out`: delete one of finn's own files and print it; a symlink, a non-regular file or a file with the wrong token prefix is kept."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        r.out.write(f"{svc.name} kept {path} ({e.strerror})\n")
+        return
+    if not stat.S_ISREG(st.st_mode):
+        r.out.write(f"{svc.name} kept {path} (not a regular file; symlinks are never followed)\n")
+        return
+    try:
+        with open(path, "rb") as f:
+            ok = f.read(len(svc.prefix) + 1) == (svc.prefix + "_").encode()
+    except OSError:
+        ok = False
+    if not ok:
+        r.out.write(f"{svc.name} kept {path} (not a {svc.prefix}_ token file)\n")
+        return
+    os.unlink(path)
+    r.out.write(f"{svc.name} deleted {path}\n")
+
+
 def _revoke(r, env, user, args):
     d, files = _target_files(env, user, args)
+    strict = getattr(args, "out", None) is not None
+    if strict:
+        _check_dir(d)
+
+    def drop(s):
+        if args.keep_files or args.dry_run:
+            return
+        _delete_ours(r, s, files[s.name]) if strict else _unlink(files[s.name])
     r.locate(SERVICES)
     failed = 0
     for s in SERVICES:
+        if r.hung:
+            break
         name = f"{user}.{s.name}"
         try:
             rows = [x for x in r.list_rows(s) if x.name == name]
@@ -355,8 +425,7 @@ def _revoke(r, env, user, args):
             continue
         if not any(x.status == "active" for x in rows):
             r.out.write(f"{s.name} revoke skipped none active\n")
-            if not args.keep_files and not args.dry_run:
-                _unlink(files[s.name])                           # a file of a dead or absent token is useless and would block a new add
+            drop(s)                                              # a file of a dead or absent token is useless and would block a new add
             continue
         if args.dry_run:
             r.out.write(f"{s.name} revoke would run: {s.binary} {' '.join(s.glob + (s.group,))} revoke {name}\n")
@@ -367,10 +436,12 @@ def _revoke(r, env, user, args):
             failed += 1
             continue
         r.out.write(f"{s.name} revoke ok\n")
-        if not args.keep_files:
-            _unlink(files[s.name])
-    if not args.dry_run and not args.keep_files:
+        drop(s)
+    if not args.dry_run and not args.keep_files and not strict:
         _rmdirs([d, d.parent])
+    if r.hung:
+        r.err.write(f"stopped: {r.hung} timed out (--timeout); the services after it were not touched; run the command again to finish\n")
+        return 4
     if failed:
         r.err.write(f"{failed} service(s) failed; the others were revoked; run the command again to finish\n")
         return 4
@@ -403,4 +474,102 @@ def _list(r, args):
         for s in SERVICES:
             v = per[s.name]
             r.out.write(f"{u}  {s.name}  {v['status']}  expires {v['expires'] or '-'}  calls {v['calls'] if v['calls'] is not None else '-'}\n")
+    return 0
+
+
+def _normalise(row):
+    """One token row of a service's `audit --json`, with the services' slightly different key names mapped to name, status, expires, calls, last_used."""
+    def pick(*keys):
+        for k in keys:
+            if row.get(k) is not None:
+                return row[k]
+        return None
+    status = row.get("status")
+    if not isinstance(status, str):
+        status = "revoked" if pick("revoked_at", "revoked") else "active"
+    return {"name": row["name"], "status": status, "expires": pick("expires", "expires_at"), "calls": pick("calls", "call_count"),
+            "last_used": pick("last_used", "last_used_at")}
+
+
+def _audit_rows(r, svc, user):
+    code, stdout, stderr = r.call(svc, "audit", "--user", user, "--json")
+    if code == HUNG:
+        raise UserError(f"{svc.name}: {r.reason(stderr)}", 4)
+    if code != 0:
+        if "unrecognized arguments" in stderr:
+            raise UserError(f"{svc.name}: its CLI has no `audit --user --json` yet (unrecognized arguments); finn refuses and changes nothing", 3)
+        raise UserError(f"{svc.name}: `audit` failed: {r.reason(stderr)}", 4)
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        raise UserError(f"{svc.name}: `audit --json` printed unreadable JSON", 4) from None
+    if isinstance(data, dict):
+        data = data.get("tokens", data.get("rows", []))
+    return [_normalise(x) for x in data if isinstance(x, dict) and x.get("name") == f"{user}.{svc.name}"] if isinstance(data, list) else []
+
+
+def _audit(r, user, args):
+    r.locate(SERVICES)
+    result, failed = {}, 0
+    for s in SERVICES:
+        try:
+            result[s.name] = _audit_rows(r, s, user)
+        except UserError as e:
+            if e.code == 3 or r.hung:
+                raise
+            r.err.write(f"{e}\n")
+            result[s.name] = None
+            failed += 1
+    if args.json:
+        r.out.write(json.dumps(result, sort_keys=False) + "\n")
+    else:
+        for s in SERVICES:
+            rows = result[s.name]
+            if rows is None:
+                r.out.write(f"{user}.{s.name}  audit FAILED\n")
+            for x in rows or []:
+                r.out.write(f"{x['name']}  {x['status']}  expires {x['expires'] or '-'}  calls {x['calls'] if x['calls'] is not None else '-'}  "
+                            f"last_used {x['last_used'] or '-'}\n")
+    return 4 if failed else 0
+
+
+def _rotate(r, env, user, args):
+    d, files = _target_files(env, user, args)
+    _check_dir(d)
+    r.locate(SERVICES)
+    tmp = {s.name: d / (s.file + ".new") for s in SERVICES}
+    stale = [str(p) for p in tmp.values() if os.path.lexists(p)]
+    if stale:
+        raise UserError(f"temporary file(s) already exist: {', '.join(stale)}; finn never overwrites them (nothing was changed)", 3)
+    missing = [s.name for s in SERVICES if not _file_ok(files[s.name], s.prefix)]
+    if missing:
+        raise UserError(f"no valid token file in {d} for: {', '.join(missing)} (run `finn user add` first; nothing was changed)", 3)
+    for s in SERVICES:
+        rows = [x for x in r.list_rows(s) if x.name == f"{user}.{s.name}"]
+        if not any(x.status == "active" for x in rows):
+            raise UserError(f"{s.name}: {user}.{s.name} has no active token (nothing was changed)", 3)
+    done = []
+    for s in SERVICES:
+        code, _o, stderr = r.call(s, "rotate", f"{user}.{s.name}", "--grace", args.grace, "--file", str(tmp[s.name]))
+        if code == 0 and _file_ok(tmp[s.name], s.prefix):
+            r.out.write(f"{s.name} rotate ok\n")
+            done.append(s)
+            continue
+        refused = code not in (0, HUNG) and "unrecognized arguments" in stderr
+        reason = r.reason(stderr) if code else "the new token file is missing, not a regular file, not mode 600 or has the wrong prefix"
+        r.out.write(f"{s.name} rotate FAILED {reason}\n")
+        for p in tmp.values():
+            _unlink(p)                                       # a service may have written its file before failing; never leave a live token in a stray file
+        if refused:
+            r.err.write(f"{s.name}: its CLI has no `rotate --grace --file` yet (unrecognized arguments); finn refuses\n")
+        if done:
+            r.err.write(f"rotation stopped at {s.name}; the old token files are unchanged and the temporary files are deleted. "
+                        f"Already rotated: {', '.join(x.name for x in done)}: for those services BOTH the old and the new token stay valid until the grace "
+                        f"({args.grace}) ends, and the new token is no longer on disk; run `finn user rotate {user}` again to get fresh tokens\n")
+            return 4
+        r.err.write(f"{s.name} was the first service; nothing was rotated\n")
+        return 3 if refused else 4
+    for s in SERVICES:
+        os.replace(tmp[s.name], files[s.name])
+    r.out.write(f"user {user}: eight tokens rotated, files in {d} replaced (mode 600, never shown); the old tokens stay valid for {args.grace}\n")
     return 0

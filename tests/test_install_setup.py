@@ -238,11 +238,11 @@ def test_setup_prints_the_politics_and_token_commands(ready, senv, tmp_path):
     out = r.stdout
     for part in ("settings set debounce_seconds", "max_wakes_per_hour", "max_wakes_per_day", "wake_cost_cents", "max_daily_cost_usd",
                  "max_counsel_rounds", "waker rules add", "waker launcher set --", "waker lens set", "NOTHING WAKES",
-                 f"eventhub --instance local tokens create waker --scopes read,ack --file {home}/secrets/waker.token",
-                 f"eventhub --instance local tokens create analysts --scopes read --file {home}/secrets/eventhub.token",
-                 f"eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --file {home}/secrets/eventhub-manual.token",
-                 f"datafeeder tokens create analysts --file {home}/secrets/datafeeder.token",
-                 f"newsfeeder tokens create analysts --file {home}/secrets/newsfeeder.token",
+                 f"eventhub --instance local tokens create waker --scopes read,ack --ttl 30d --file {home}/secrets/waker.token",
+                 f"eventhub --instance local tokens create analysts --scopes read --ttl 30d --file {home}/secrets/eventhub.token",
+                 f"eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --ttl 30d --file {home}/secrets/eventhub-manual.token",
+                 f"datafeeder tokens create analysts --ttl 30d --file {home}/secrets/datafeeder.token",
+                 f"newsfeeder tokens create analysts --ttl 30d --file {home}/secrets/newsfeeder.token",
                  f"--home {home} --instance paper waker run --token-file {home}/secrets/waker.token", "waker scan"):
         assert part in out, part
     assert out.count("[missing]") == 5

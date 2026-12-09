@@ -56,7 +56,7 @@ START_COMMAND = "analysts waker start --token-file {token}"
 RESUME_COMMAND = "analysts waker resume"
 RULE_COMMAND = "analysts waker rules add --topic ideas_request --profile analyst --template idea_search"
 COST_CAP_COMMAND = "analysts settings set max_daily_cost_usd N"
-PUBLISH_TOKEN_COMMAND = "eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --file {path}"
+PUBLISH_TOKEN_COMMAND = "eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --ttl 30d --file {path}"
 DEFAULT_REQUEST = "any ideas?"
 TWO_WAKES_WARNING = ("the cost cap leaves one wake: the search runs, but a Counsel round would be skipped "
                      "(then: `analysts waker counsel requeue ID`)")

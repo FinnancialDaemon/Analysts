@@ -42,7 +42,7 @@ def test_request_without_the_publish_token_says_which_file_and_how_to_make_it(ru
     code, data, _ = asked(run)
     assert code == 1 and not hub.posts
     assert data["status"] == "blocked" and data["reason"] == "no_publish_token"
-    assert data["person_command"] == f"eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --file {path}"
+    assert data["person_command"] == f"eventhub --instance local tokens create eventhub-manual --scopes publish --source manual --ttl 30d --file {path}"
 
 
 def test_submit_without_the_publish_token_says_which_file_and_how_to_make_it(run, clock, hub):

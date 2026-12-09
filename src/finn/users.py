@@ -38,7 +38,7 @@ SERVICES = (
     Svc("desk", "desk", (), "tokens", None, "ds", "desk.token", False),                                    # `submit` is fixed; names are unique forever (revoked ones too)
 )
 BY_NAME = {s.name: s for s in SERVICES}
-USER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}\Z")
+USER_RE = re.compile(r"^[a-z][a-z0-9-]{0,23}\Z")
 RESERVED = frozenset({"analysts", "waker", "eventhub-manual", "mcp", "owner", "admin", "finn", "test",
                       "desk", "registrar", "screener", "datafeeder", "newsfeeder", "eventhub-waker", "eventhub-alerts",
                       "predictor", "proxy", "hub"})
@@ -62,7 +62,7 @@ class UserError(FinnError):
 
 
 def check_user(name):
-    if not isinstance(name, str) or not USER_RE.match(name) or not name[0].isalpha():   # the services need a letter first
+    if not isinstance(name, str) or not USER_RE.match(name):   # the services need a letter first
         raise UserError("the user name must be 1 to 24 characters of a-z, 0-9 and '-', starting with a letter (no '.', no '_')", 2)
     if name in RESERVED:
         raise UserError(f"the user name {name!r} is reserved", 2)

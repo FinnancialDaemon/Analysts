@@ -651,4 +651,4 @@ def test_digit_first_name_is_refused_by_every_action_with_a_one_line_error(E, ac
     extra = {"add": ["--ttl", "30d"], "rotate": ["--grace", "1h"]}.get(action, [])
     code, out, err = E.run("user", action, "0ana", *extra)
     assert code == 2 and "starting with a letter" in err and len(err.strip().splitlines()) == 1
-    assert all(E.tokens(binary_of(s)) == [] for s in SERVICES) and not E.sdir.exists()
+    assert all(E.tokens(binary_of(s)) == [] for s in SERVICES) and not (E.home / "users").exists()

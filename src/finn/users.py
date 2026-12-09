@@ -62,8 +62,8 @@ class UserError(FinnError):
 
 
 def check_user(name):
-    if not isinstance(name, str) or not USER_RE.match(name):
-        raise UserError("the user name must be 1 to 24 characters of a-z, 0-9 and '-', starting with a letter or digit (no '.', no '_')", 2)
+    if not isinstance(name, str) or not USER_RE.match(name) or not name[0].isalpha():   # the services need a letter first
+        raise UserError("the user name must be 1 to 24 characters of a-z, 0-9 and '-', starting with a letter (no '.', no '_')", 2)
     if name in RESERVED:
         raise UserError(f"the user name {name!r} is reserved", 2)
     return name

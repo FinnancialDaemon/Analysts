@@ -69,12 +69,12 @@ def add_ok(E, *extra):
 
 
 # ---- names and arguments
-@pytest.mark.parametrize("name", ["ana", "a", "a" * 24, "a-b", "0ana"])
+@pytest.mark.parametrize("name", ["ana", "a", "a" * 24, "a-b"])
 def test_valid_names(name):
     assert users.check_user(name) == name
 
 
-@pytest.mark.parametrize("name", ["", "Ana", "a.b", "a_b", "-a", "a" * 30, "owner", "admin", "finn", "desk", "registrar", "eventhub-waker", "waker", "analysts", "mcp", "test", "predictor", "proxy", "hub", "a" * 25])
+@pytest.mark.parametrize("name", ["", "Ana", "a.b", "a_b", "-a", "a" * 30, "owner", "admin", "finn", "desk", "registrar", "eventhub-waker", "waker", "analysts", "mcp", "test", "predictor", "proxy", "hub", "a" * 25, "0ana", "9", "1-a"])
 def test_invalid_and_reserved_names(name):
     with pytest.raises(users.UserError):
         users.check_user(name)
@@ -644,3 +644,11 @@ def test_post_create_list_failure_keeps_exit_0_and_says_tokens_exist(E):
     p.write_text(orig.replace('if verb == "list":', 'if verb == "list" and (Path(os.environ["FAKE_STATE"]) / "desk.json").exists():\n    print("error: boom", file=sys.stderr); sys.exit(1)\nif verb == "list":'))
     code, out, err = E.run("user", "add", "ana", "--ttl", "30d")
     assert code == 0 and "list failed" in out + err and len(E.active("desk", "ana.desk")) == 1 and len(list(E.sdir.glob("*.token"))) == 8
+
+
+@pytest.mark.parametrize("action", ["add", "rotate", "revoke", "audit"])
+def test_digit_first_name_is_refused_by_every_action_with_a_one_line_error(E, action):
+    extra = {"add": ["--ttl", "30d"], "rotate": ["--grace", "1h"]}.get(action, [])
+    code, out, err = E.run("user", action, "0ana", *extra)
+    assert code == 2 and "starting with a letter" in err and len(err.strip().splitlines()) == 1
+    assert all(E.tokens(binary_of(s)) == [] for s in SERVICES) and not E.sdir.exists()

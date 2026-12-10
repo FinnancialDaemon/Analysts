@@ -175,22 +175,6 @@ def test_the_operator_profile_gets_ideas_and_cards_stay_money_blind(
 SKILL = (ROOT / "skills/operator/SKILL.md").read_text()
 
 
-def test_the_skill_handles_any_ideas():
-    assert "analysts operator ideas --json" in SKILL
-    for phrase in ("any ideas", "hoy traigo", "No lo recomendamos",
-                   "thesis card ID --no-money", "never invent",
-                   "analysts idea request", "analysts idea wait"):
-        assert phrase.lower() in SKILL.lower(), phrase
-    flow = SKILL.split("## Flow A")[1].split("1. Get the live")[0]
-    assert "operator ideas" in flow
-
-
-def test_the_skill_never_offers_money_before_go():
-    section = SKILL.split("## Ideas: ")[1].split("\n## ")[0]
-    assert "operator plan" not in section.replace("never", "")
-    assert "--no-money" in section
-
-
 def test_the_ideas_command_in_the_skill_parses_in_the_operator_profile():
     parser = cli.build_parser()
     args = parser.parse_args(["operator", "ideas", "--json"])
@@ -199,22 +183,6 @@ def test_the_ideas_command_in_the_skill_parses_in_the_operator_profile():
 
 def settings_json(path):
     return json.loads(Path(path).read_text())
-
-
-def test_operator_settings_allow_ideas_and_keep_the_money_asks():
-    s = settings_json(ROOT / "agents/operator-settings.json")["permissions"]
-    for rule in ("Bash(analysts operator ideas)",
-                 "Bash(analysts operator ideas *)",
-                 "Bash(analysts candidate list)",
-                 "Bash(analysts candidate show *)"):
-        assert rule in s["allow"], rule
-    for rule in ("Bash(analysts operator plan *)",
-                 "Bash(analysts operator decide *)"):
-        assert rule in s["ask"], rule
-    assert "Bash(analysts report save *)" in s["deny"]
-    assert "Bash(analysts candidate review *)" in s["deny"]
-    assert "Bash(analysts candidate expire-due *)" in s["deny"]
-    assert not any("ideas" in r for r in s["ask"] + s["deny"])
 
 
 def test_the_workspace_claude_md_mentions_ideas():

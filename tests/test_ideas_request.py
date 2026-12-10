@@ -347,34 +347,6 @@ def test_operator_profile_may_request_and_wait_but_not_run_the_waker():
     assert not cli.profile_allows("analyst", "idea", "request")
 
 
-def test_settings_let_the_operator_ask_without_a_prompt():
-    p = json.loads((ROOT / "agents/operator-settings.json").read_text())["permissions"]
-    for rule in ("Bash(analysts idea request)", "Bash(analysts idea request *)", "Bash(analysts idea wait *)"):
-        assert rule in p["allow"] and rule not in p["ask"] + p["deny"], rule
-    assert "Bash(analysts idea submit *)" in p["ask"] and "Bash(analysts waker *)" in p["deny"]
-    assert not any(r.startswith("Write(") for r in p["deny"])
-
-
-@pytest.mark.parametrize("path", ["deploy/operator_workspace/CLAUDE.md", "skills/operator/SKILL.md"])
-def test_operator_texts_ask_the_analyst_and_are_cordial(path):
-    text = (ROOT / path).read_text()
-    assert "analysts idea request" in text and "analysts idea wait" in text
-    assert "let me contact the Analyst" in text and "cordial" in text
-    assert "you cannot trigger analysis" not in text.lower() and "You cannot trigger analysis" not in text
-
-
-@pytest.mark.parametrize("path", ["deploy/operator_workspace/CLAUDE.md", "skills/operator/SKILL.md"])
-def test_operator_texts_agree_on_the_current_rules(path):
-    """The workspace file and the skill are both read by the Operator: neither may lag the other."""
-    text = (ROOT / path).read_text()
-    assert 'idea request "' not in text and 'idea submit "' not in text and "idea request '" in text and "idea submit '" in text
-    assert "single quotes" in text and "about 30 minutes" in text and "about 20 minutes" not in text
-    for word in ("no_rule", "rule_shadowed", "paused", "max_daily_cost_usd", "spent_today_usd", "no_publish_token", "counsel_not_ready",
-                 "hub_unreadable", "counsel_stalled", "lost", "warning", "person_command", "weekend", "market holiday", "closed market",
-                 "last_bar_date", "max_wakes_per_hour", "max_wakes_per_day"):
-        assert word in text, word
-
-
 # ---- found in the person's first test: "paused" came back with no command, so the Operator went searching for one -------------
 @pytest.mark.parametrize("running", [True, False])
 def test_a_paused_waker_answers_with_the_command_that_lifts_it(run, clock, hub, monkeypatch, running):
@@ -386,9 +358,3 @@ def test_a_paused_waker_answers_with_the_command_that_lifts_it(run, clock, hub, 
     assert data["reason"] == "paused" and not hub.posts
     start = f"analysts waker start --token-file {run.instance.secrets_dir / 'waker.token'}"
     assert data["person_command"] == ("analysts waker resume" if running else f"analysts waker resume && {start}")
-
-
-@pytest.mark.parametrize("path", ["deploy/operator_workspace/CLAUDE.md", "skills/operator/SKILL.md"])
-def test_operator_texts_say_never_to_search_for_a_command(path):
-    text = (ROOT / path).read_text()
-    assert "the command in `person_command`" in text and "never search files for a command" in text

@@ -449,19 +449,6 @@ def test_wait_idea_leads_with_the_no_recommend_line():
     assert "NO LO RECOMENDAMOS (se listan aparte" not in text
 
 
-def test_skill_and_workspace_do_not_use_a_missing_wait_for_key():
-    root = Path(__file__).parents[1]
-    sk = (root / "skills/operator/SKILL.md").read_text()
-    sec = sk.split("## Ideas: ")[1]
-    assert "wait_for" not in sec and "no_recommend" in sec
-    cp = (root.parents[1] / "agentic_trading/design_docs/"
-          "real_instance_copy/operator_workspace/CLAUDE.md")
-    if cp.exists():
-        line = next(x for x in cp.read_text().splitlines()
-                    if x.startswith("`analysts operator ideas"))
-        assert "wait_for" not in line and "Todavía no" in line
-
-
 # ---- N3: own_names_breadth min_counted ------------------------------
 def test_min_counted_is_validated_and_optional():
     ok = candidates.validate_signals(

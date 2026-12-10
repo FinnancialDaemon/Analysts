@@ -14,7 +14,7 @@ uses sudo, or holds a secret.
                         with_timeout.py  dryrun_launcher.sh  common.sh
                         daily_after_close.sh  launchers.env.example
     deploy/operator_workspace/  CLAUDE.md  README.md  mcp.json.template
-    deploy/render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME [--force | --check]
+    deploy/render_operator.sh DEST FINN_BIN FINN_HOME [--force | --check]
     deploy/render_claude_mcp.sh ANALYSTS_BIN ANALYSTS_HOME OUTFILE
 
 The launchers run from one directory: `common.sh`, `with_timeout.py`,
@@ -72,14 +72,14 @@ PATH is extended with Homebrew, `/usr/local/bin`, `~/.local/bin` and any
    path keys; leave the four politics keys empty and tell the person.
 3. `deploy/render_claude_mcp.sh ANALYSTS_BIN ANALYSTS_HOME
    $ANALYSTS_HOME/claude-mcp.json`.
-4. `deploy/render_operator.sh DEST ANALYSTS_BIN ANALYSTS_HOME`. It
+4. `deploy/render_operator.sh DEST FINN_BIN FINN_HOME` (v2.0: the `finn` executable and `FINN_HOME`). It
    refuses to overwrite a file that differs (it prints the diff) unless
    `--force`; it links `DEST/.claude/skills/operator` to the repo's
    `skills/operator`; `agents/operator-settings.json` stays the single
    copy of `settings.json`. `--check` writes nothing (not even DEST): it
    prints the diffs and exits 1 on a conflict, so a dry run can use it.
-   The canonical settings allow `Read(~/.analysts/lens.md)`, which
-   assumes the default Analysts home: with another home, edit that line.
+   The canonical settings are generated from the `finn` role table
+   (`python -m finn.adapter --write`).
 5. Point the person's launcher settings at the copied scripts
    (`analysts waker launcher set -- ...`, they choose) and the cron line
    at `daily_after_close.sh`.

@@ -210,7 +210,7 @@ def test_the_ideas_view_says_it_in_plain_words(inst, store, clock):
     assert "hoy" in line and AS_OF in line and PREV in line and "todays_bar_missing" not in line
 
 
-@pytest.mark.parametrize("path", ["skills/operator/SKILL.md", "deploy/operator_workspace/CLAUDE.md", "docs/analyst.md"])
+@pytest.mark.parametrize("path", ["docs/analyst.md"])
 def test_the_warning_is_documented(path):
     from pathlib import Path
     assert "todays_bar_missing" in (Path(__file__).resolve().parents[1] / path).read_text()

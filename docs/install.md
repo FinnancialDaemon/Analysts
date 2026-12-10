@@ -33,10 +33,10 @@ Optional (developer machines with Claude Code; **not used on the servers**, wher
 
 | File in `<home>/secrets/` | Read by | Create with |
 |---|---|---|
-| `datafeeder.token` | `analysts mcp` | `datafeeder tokens create analysts --file <home>/secrets/datafeeder.token` |
-| `newsfeeder.token` | `analysts mcp` | `newsfeeder tokens create analysts --file <home>/secrets/newsfeeder.token` |
-| `eventhub.token` (scope `read`) | `analysts mcp` | `eventhub --instance local tokens create analysts --scopes read --file <home>/secrets/eventhub.token` |
-| `waker.token` (scopes `read,ack`) | `analysts waker run|start --token-file <home>/secrets/waker.token` | `eventhub --instance local tokens create waker --scopes read,ack --file <home>/secrets/waker.token` |
+| `datafeeder.token` | `analysts mcp` | `datafeeder tokens create analysts --ttl 30d --file <home>/secrets/datafeeder.token` |
+| `newsfeeder.token` | `analysts mcp` | `newsfeeder tokens create analysts --ttl 30d --file <home>/secrets/newsfeeder.token` |
+| `eventhub.token` (scope `read`) | `analysts mcp` | `eventhub --instance local tokens create analysts --scopes read --ttl 30d --file <home>/secrets/eventhub.token` |
+| `waker.token` (scopes `read,ack`) | `analysts waker run|start --token-file <home>/secrets/waker.token` | `eventhub --instance local tokens create waker --scopes read,ack --ttl 30d --file <home>/secrets/waker.token` |
 
 The waker's default file is `eventhub.token` (the same name `analysts mcp` reads); the commands above keep them apart, so the agents never hold the waker's `ack` power, which means the waker must always be given `--token-file`. Token files must be mode 600 (the waker refuses group- or world-readable ones).
 Tokens last 30 days by default (90 at most): renew with the service's `tokens rotate`. The hub's cursor is stored under the token name, so a renamed token starts a new cursor.

@@ -71,3 +71,13 @@ VALID = {
 @pytest.fixture
 def valid():
     return copy.deepcopy(VALID)
+
+
+@pytest.fixture(autouse=True)
+def legacy_v14_operator_group(request, monkeypatch):
+    """The live `operator` profile group is empty since W13 (v2.0). The v1.4 operator commands still exist and are still tested: those tests run against the
+    legacy group. Tests marked `v2_operator` see the real (empty) group."""
+    if request.node.get_closest_marker("v2_operator"):
+        return
+    from analysts import cli
+    monkeypatch.setitem(cli.PROFILE_GROUPS, "operator", cli.LEGACY_V14_OPERATOR_GROUP)

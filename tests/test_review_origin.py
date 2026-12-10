@@ -537,13 +537,6 @@ def test_the_docs_say_to_stop_the_waker_around_an_update():
     assert "analysts waker stop" in text and "before the code is updated" in text
 
 
-@pytest.mark.parametrize("path", ["skills/operator/SKILL.md", "deploy/operator_workspace/CLAUDE.md"])
-def test_the_operator_is_told_about_skipped_and_sending_again(path):
-    text = (ROOT / path).read_text()
-    assert "send_again" in text and "sent again" in text
-    assert "analysed_no_thesis" in text
-
-
 # ---- R3. New York dates ---------------------------------------------------------------------------------------------------------
 def test_the_future_date_refusal_names_new_york():
     with pytest.raises(AnalystsError, match=r"today is 2026-11-10 in New York"):

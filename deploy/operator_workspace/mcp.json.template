@@ -1,8 +1,9 @@
 {
   "mcpServers": {
-    "analysts": {
-      "command": "@@ANALYSTS_BIN@@",
-      "args": ["--home", "@@ANALYSTS_HOME@@", "mcp"]
+    "finn": {
+      "command": "@@FINN_BIN@@",
+      "args": ["mcp"],
+      "env": {"FINN_HOME": "@@FINN_HOME@@"}
     }
   }
 }

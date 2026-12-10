@@ -42,7 +42,7 @@ writes falsifiable theses that are **plans** (entry, exit, stop, target, time li
     analysts calc reward-risk|pct-change|expected-value|score-total|atr-multiple   # pure arithmetic, JSON out (no network, no database, no judgment); the agents compute nothing themselves
     analysts waker run | start | stop | status     # consumes the private hub (token file mode 600, scopes read,ack); cron: `analysts waker scan` queues the daily scan
 
-Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --file ~/.analysts/secrets/datafeeder.token`):
+Register the MCP server (tokens are created by each service's own CLI, e.g. `datafeeder tokens create analysts --ttl 30d --file ~/.analysts/secrets/datafeeder.token`):
 
     # OpenCode (servers): register the MCP server in opencode.jsonc, see docs/analyst.md section 16. On a developer machine with Claude Code:
     claude mcp add analysts -- /path/to/Analysts/.venv/bin/analysts mcp

@@ -35,8 +35,8 @@ def wait_for(cond, timeout=20.0):
 def test_real_hub_message_wakes_the_launcher_acks_and_survives_a_restart(tmp_path, temp_home):
     hub_home, port = tmp_path / "hub", free_port()
     eh = lambda *a: subprocess.run([str(EVENTHUB), "--home", str(hub_home), "--port", str(port), *a], capture_output=True, text=True, timeout=60)
-    assert eh("tokens", "create", "waker", "--scopes", "read,ack", "--file", str(hub_home / "waker.token")).returncode == 0
-    assert eh("tokens", "create", "pub", "--scopes", "publish", "--source", "manual", "--file", str(hub_home / "pub.token")).returncode == 0
+    assert eh("tokens", "create", "waker", "--scopes", "read,ack", "--ttl", "1d", "--file", str(hub_home / "waker.token")).returncode == 0
+    assert eh("tokens", "create", "pub", "--scopes", "publish", "--source", "manual", "--ttl", "1d", "--file", str(hub_home / "pub.token")).returncode == 0
     token = (hub_home / "waker.token").read_text().strip()
     assert eh("start").returncode == 0
     send = lambda topic, text, ref: eh("send", topic, "--text", text, "--ref", ref, "--source", "manual", "--token-file", str(hub_home / "pub.token"))

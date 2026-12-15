@@ -17,7 +17,7 @@ from test_radar_cron_script import SCRIPT, _env, _run
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-REAL = Path("/Users/example/agentic_trading")
+REAL = Path.home() / "agentic_trading"
 COPY = REAL / "design_docs/real_instance_copy"
 MONEY = ("shares", "capital", "broker", "max_loss", "exposure", "budget",
          "titulos", "títulos")
@@ -186,7 +186,10 @@ def settings_json(path):
 
 
 def test_the_workspace_claude_md_mentions_ideas():
-    text = (COPY / "operator_workspace/CLAUDE.md").read_text()
+    p = COPY / "operator_workspace/CLAUDE.md"
+    if not p.exists():
+        pytest.skip(f"agentic_trading checkout not present: {p}")
+    text = p.read_text()
     assert "operator ideas" in text and "any ideas" in text.lower()
 
 
@@ -198,6 +201,8 @@ LAUNCHERS = (REAL / "pilot_s7/launchers/analyst_launcher.sh",
 
 @pytest.mark.parametrize("path", LAUNCHERS)
 def test_the_analyst_launcher_may_review_but_not_expire(path):
+    if path != LAUNCHERS[2] and not path.exists():
+        pytest.skip(f"agentic_trading checkout not present: {path}")
     text = path.read_text()
     for rule in ("Bash(analysts candidate review *)",
                  "Bash(analysts candidate list *)",
@@ -209,6 +214,9 @@ def test_the_analyst_launcher_may_review_but_not_expire(path):
 
 
 def test_the_old_launcher_copies_agree():
+    for p in LAUNCHERS[:2]:
+        if not p.exists():
+            pytest.skip(f"agentic_trading checkout not present: {p}")
     assert LAUNCHERS[0].read_text() == LAUNCHERS[1].read_text()
 
 
@@ -216,7 +224,12 @@ def test_the_deploy_launcher_keeps_the_allow_and_deny_lines():
     def rules(p):
         return [x for x in p.read_text().splitlines()
                 if x.startswith(("ALLOW=", "DENY="))]
-    assert rules(LAUNCHERS[2]) == rules(LAUNCHERS[1])
+    deploy_rules = rules(LAUNCHERS[2])
+    assert any(x.startswith("ALLOW=") for x in deploy_rules)
+    assert any(x.startswith("DENY=") for x in deploy_rules)
+    if not LAUNCHERS[1].exists():
+        pytest.skip(f"agentic_trading checkout not present: {LAUNCHERS[1]}")
+    assert deploy_rules == rules(LAUNCHERS[1])
 
 
 def test_the_analyst_agent_file_lists_the_candidate_commands():

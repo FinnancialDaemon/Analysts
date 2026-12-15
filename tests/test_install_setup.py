@@ -97,8 +97,16 @@ def test_install_help_and_unknown_option(root, env):
     assert sh(["install.sh", "--python"], root, env).returncode == 2
 
 
-def test_install_missing_python_gives_hint(root, env):
-    r = sh(["install.sh"], root, env)           # PATH has no python3.12
+def test_install_missing_python_gives_hint(root, env, tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for tool in ("bash", "sh", "env", "dirname", "basename", "uname",
+                 "mkdir", "rm", "cat", "sed", "grep", "tr", "head"):
+        found = shutil.which(tool)
+        if found:
+            (bindir / tool).symlink_to(found)
+    # PATH has no python3.12
+    r = sh(["install.sh"], root, {**env, "PATH": str(bindir)})
     assert r.returncode == 1
     assert "brew install python@3.12" in r.stderr and "apt install python3.12" in r.stderr
     assert not (root / ".venv").exists()

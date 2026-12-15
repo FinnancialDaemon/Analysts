@@ -396,6 +396,19 @@ def test_run_refuses_a_second_waker_and_removes_its_pidfile(tmp_path, store, hub
     assert wakerd.read_pid(inst) is None and not inst.pidfile.exists()
 
 
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"),
+    reason="Linux /proc/<pid>/stat zombie state"
+)
+def test_pid_alive_treats_linux_zombie_as_stopped():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        assert not wakerd.pid_alive(proc.pid)
+    finally:
+        proc.wait()
+
+
 def test_start_status_stop_use_a_pidfile_sigterm_and_log_no_secret(tmp_path, hub):
     home = tmp_path / "home"
     (home / "secrets").mkdir(parents=True)

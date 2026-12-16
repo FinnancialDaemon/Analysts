@@ -88,6 +88,8 @@ export S7_ANALYSTS_SRC="${ANALYSTS_SRC:-}" S7_DATAFEEDER_URL="$DATAFEEDER_URL"
 export S7_COUNSEL_MODEL="${S7_COUNSEL_MODEL:-}"
 
 # Politics: the person's values, never defaulted. Usage: require_politics KEY...
+# Budget is the exception: S7_ANALYST_BUDGET_USD empty/unset means unlimited
+# (the launcher omits --max-budget-usd instead of refusing).
 require_politics() {
   local k v
   for k in "$@"; do

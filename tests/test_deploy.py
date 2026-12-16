@@ -135,7 +135,6 @@ def test_politics_have_no_default_in_code():
 
 @pytest.mark.parametrize("script,key", [
     ("analyst_launcher.sh", "S7_ANALYST_MODEL"),
-    ("analyst_launcher.sh", "S7_ANALYST_BUDGET_USD"),
     ("analyst_launcher.sh", "S7_TIMEOUT_S"),
     ("counsel_launcher.sh", "S7_COUNSEL_MODEL"),
     ("counsel_launcher.sh", "S7_TIMEOUT_S"),
@@ -188,6 +187,15 @@ def test_file_values_are_used(pilot):
     a = argv_of(pilot)
     assert a[a.index("--model") + 1] == "from-file"
     assert a[a.index("--max-budget-usd") + 1] == "0.75"
+
+
+def test_empty_budget_does_not_refuse_and_omits_flag(pilot):
+    """Empty/unset budget = unlimited: launcher runs, no flag."""
+    write_env_file(pilot["ah"], pilot["bin"], S7_ANALYST_BUDGET_USD="")
+    r = sh(LAUNCHERS / "analyst_launcher.sh", pilot["env"], "x\n")
+    assert r.returncode == 0, r.stderr
+    a = argv_of(pilot)
+    assert "--max-budget-usd" not in a
 
 
 def test_environment_wins_over_the_file(pilot):

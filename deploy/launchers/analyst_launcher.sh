@@ -7,12 +7,13 @@
 #  - --permission-mode dontAsk + --permission-prompts none : anything not allowed is refused, nobody is asked
 #  - --strict-mcp-config + --mcp-config : only the analysts MCP server
 #  - --setting-sources project : no user-level settings (permissive rules) are loaded; the neutral dir has none
-#  - --no-session-persistence, --disable-slash-commands, --max-budget-usd, --model
+#  - --no-session-persistence, --disable-slash-commands, --model (--max-budget-usd only when set)
 # Model, budget and timeout are the person's politics (launchers.env), no default here.
+# Budget is optional: empty/unset S7_ANALYST_BUDGET_USD means unlimited (no cap, the flag is omitted).
 # No secrets in argv. An optional OAuth token file is exported inside this script's environment only.
 set -u
 . "$(dirname "$0")/common.sh"
-require_politics S7_ANALYST_MODEL S7_ANALYST_BUDGET_USD S7_TIMEOUT_S
+require_politics S7_ANALYST_MODEL S7_TIMEOUT_S
 [ -n "${ANALYSTS_BIN:-}" ] || { echo "launcher: ANALYSTS_BIN not set in $CONFIG_FILE" >&2; exit 2; }
 SRC="${S7_ANALYSTS_SRC:-}"
 [ -f "$SRC/agents/analyst.md" ] || { echo "launcher: no agents/analyst.md under ANALYSTS_SRC ($SRC); set ANALYSTS_SRC in $CONFIG_FILE" >&2; exit 2; }
@@ -42,7 +43,9 @@ DENY="NotebookEdit,Read,Glob,Grep,WebFetch,WebSearch,Task,Agent,Bash(analysts co
 ARGS=( -p --model "$MODEL" --tools Bash,Write --allowedTools "$ALLOW" --disallowedTools "$DENY"
   --permission-mode dontAsk --permission-prompts none --strict-mcp-config --mcp-config "$MCP_CFG"
   --setting-sources project --no-session-persistence --disable-slash-commands
-  --max-budget-usd "$BUDGET" --append-system-prompt "$SYS" )
+  --append-system-prompt "$SYS" )
+# optional per-wake budget: empty = unlimited, omit the flag
+[ -n "$BUDGET" ] && ARGS+=( --max-budget-usd "$BUDGET" )
 export PATH="$(dirname "$ANALYSTS_BIN"):$PATH" ANALYSTS_HOME="$ANALYSTS_HOME"
 "$PY" "$HERE/with_timeout.py" "$TIMEOUT_S" --out "$LOGDIR/analyst.last.out" --err "$LOGDIR/analyst.last.err" -- "$CLAUDE_BIN" "${ARGS[@]}" < "$P"
 rc=$?

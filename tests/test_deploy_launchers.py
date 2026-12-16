@@ -78,6 +78,15 @@ def test_analyst_never_puts_secrets_in_argv_or_logs(pilot):
     assert "PROMPT-TAIL-SECRET" not in log and "SECRET-OAUTH-VALUE" not in log and "bytes=" in log
 
 
+def test_analyst_no_budget_flag_when_unlimited(pilot):
+    """Empty S7_ANALYST_BUDGET_USD = unlimited: --max-budget-usd is omitted."""
+    write_env_file(pilot["ah"], pilot["bin"], S7_ANALYST_BUDGET_USD="")
+    r = run("analyst_launcher.sh", pilot, "x\n")
+    assert r.returncode == 0, r.stderr
+    a = argv(pilot, "claude.argv")
+    assert "--max-budget-usd" not in a
+
+
 # ---- counsel (agy, no tools)
 def test_counsel_prompt_is_an_argument_and_verdict_recorded_by_host(pilot):
     r = run("counsel_launcher.sh", pilot, COUNSEL_PROMPT, AGY_OUT="```json\n" + GOOD + "\n```", S7_COUNSEL_MODEL="gemini-4-neon-high")

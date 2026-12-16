@@ -46,11 +46,13 @@ variable of the same name wins over the file; the older `S7_ANALYSTS_BIN`,
 
 ## What is politics
 
-`S7_ANALYST_MODEL`, `S7_COUNSEL_MODEL`, `S7_ANALYST_BUDGET_USD` and
-`S7_TIMEOUT_S` are the person's decisions. They have no default in code
-and are empty in the example. When a launcher needs one that is unset or
+`S7_ANALYST_MODEL`, `S7_COUNSEL_MODEL` and
+`S7_TIMEOUT_S` are the person's decisions. `S7_ANALYST_BUDGET_USD` is a
+decision too, but empty or unset means **unlimited** (the Analyst launcher
+then omits `--max-budget-usd` instead of refusing). They have no default in
+code and are empty in the example. When a launcher needs one that is unset or
 empty it exits 2 and names the key and the file (the Analyst launcher
-needs model, budget and timeout; the Counsel launcher needs its model and
+needs model and timeout; the Counsel launcher needs its model and
 the timeout; the dry-run launcher and `daily_after_close.sh` need none).
 The installer must never fill them for the person.
 

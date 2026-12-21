@@ -195,3 +195,51 @@ def test_server_refusal_shows_only_the_code(mcp, server):
 
 def test_get_levels_validates_before_any_request(mcp, server):
     assert call(mcp, "get_levels", {"symbol": "nvda!", "as_of": "2026-12-04"}).is_error and server.requests == []
+
+
+def test_screener_ideas_forwards_status(mcp, server):
+    seen = {}
+
+    def handler(req):
+        seen["query"] = req["query"]
+        return (200, {"ideas": [], "next_after": None, "as_of": "2026-12-05T00:00:00Z",
+                      "provider": "screener", "quality": "delayed", "status": "ready"})
+    server.routes[("GET", "/screener/v1/ideas")] = handler
+    r = call(mcp, "screener_ideas", {"status": "graded", "limit": 5})
+    assert not r.is_error
+    assert seen["query"] == "status=graded&limit=5"
+
+
+def test_screener_ideas_embeds_newest_grade(mcp, server):
+    server.routes[("GET", "/screener/v1/ideas")] = (200, {
+        "ideas": [{"idea_id": "i_0000000000000001", "as_of": "2026-12-04", "ticker": "AAA",
+                   "asset_class": "STOCK", "horizon_class": "SWING", "strategy": "swing",
+                   "profile_hash": "a" * 64, "reference_price": "187.5",
+                   "created_at": "2026-12-04T12:00:00Z",
+                   "grade": {"horizon_days": 5, "as_of_end": "2026-12-11", "return_pct": "1.2500",
+                             "benchmark_ticker": "SPY", "benchmark_return_pct": "0.5000", "excess_pct": "0.7500",
+                             "mfe_pct": "2.0000", "mae_pct": "-0.5000", "graded_at": "2026-12-05T12:00:00Z"}}],
+        "next_after": None, "as_of": "2026-12-05T00:00:00Z", "provider": "screener", "quality": "delayed",
+        "status": "ready"})
+    r = call(mcp, "screener_ideas", {"status": "all"})
+    assert not r.is_error
+    body = json.loads(r.content[0].text)
+    idea = body["data"]["ideas"][0]
+    assert idea["idea_id"] == "i_0000000000000001"
+    assert idea["grade"] is not None
+    assert idea["grade"]["horizon_days"] == 5
+    assert idea["grade"]["excess_pct"] == "0.7500"
+
+
+def test_screener_ideas_ungraded_grade_is_null(mcp, server):
+    server.routes[("GET", "/screener/v1/ideas")] = (200, {
+        "ideas": [{"idea_id": "i_0000000000000002", "as_of": "2026-12-04", "ticker": "BBB",
+                   "asset_class": "STOCK", "horizon_class": "SWING", "strategy": "swing",
+                   "profile_hash": "a" * 64, "reference_price": "10.0",
+                   "created_at": "2026-12-04T12:00:00Z", "grade": None}],
+        "next_after": None, "as_of": "2026-12-05T00:00:00Z", "provider": "screener", "quality": "delayed",
+        "status": "ready"})
+    r = call(mcp, "screener_ideas", {"status": "ungraded"})
+    assert not r.is_error
+    body = json.loads(r.content[0].text)
+    assert body["data"]["ideas"][0]["grade"] is None

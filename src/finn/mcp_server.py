@@ -58,7 +58,7 @@ DOC = {
     "datafeeder_bars_batch": "Daily bars of 1-100 symbols in one call.",
     "datafeeder_quote": "The last stored quote with prev_close; `quality` says delayed or unofficial.",
     "datafeeder_adjustments": "Split re-adjustments the feeder detected.",
-    "datafeeder_list_members": "Members of a PUBLIC list: universe, priority or benchmarks (no other name exists).",
+    "datafeeder_list_members": "Members of a named list (D80): the owner's watchlist/favorites groups or the public universe, priority, benchmarks.",
     "datafeeder_earnings": "One stock's stored report dates (`symbol` and `from_` required).",
     "datafeeder_earnings_calendar": "Market-wide earnings calendar window (transitional).",
     "datafeeder_futures": "Configured futures instruments and contracts (data only).",
@@ -66,7 +66,7 @@ DOC = {
     "newsfeeder_ticker_news": "News tagged with one ticker (text inside untrusted_text).",
     "newsfeeder_search": "Full-text search over stored news (text inside untrusted_text).",
     "newsfeeder_item": "One stored news item by numeric id (text inside untrusted_text).",
-    "newsfeeder_list_members": "Members of a PUBLIC news list: universe, priority or benchmarks.",
+    "newsfeeder_list_members": "Members of a named news list (D80: any valid list name; the public lists are universe, priority, benchmarks).",
     "newsfeeder_counts": "Vendor mention counts (transitional).",
     "screener_ideas": "Shared ideas of the Server's Screener. `status` filters all (default) / graded / ungraded on whether the idea has a grade; each idea carries its newest `grade` (null when ungraded) inside untrusted text rules. `limit` 1-1000.", "screener_idea": "One idea with its frozen snapshot.",
     "screener_idea_grades": "Grades of one idea.", "screener_grades": "Grades, paged.",
@@ -108,7 +108,13 @@ def _check(kind, name, value):
         if not isinstance(value, bool):
             bad("must be true or false")
         return "true" if value else "false"
-    if base in ("list", "publist"):
+    if base == "list":
+        # D80: any feeder-valid list name (the owner's watchlist/favorites
+        # groups included); the feeder's own NAME_RE, same as lists.py.
+        if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", value):
+            bad("must be a list name: 1-32 chars of a-z 0-9 _ -, starting with a letter")
+        return value
+    if base == "publist":
         if value not in contract.PUBLIC_LISTS:
             bad("only the public lists universe, priority and benchmarks exist")
         return value

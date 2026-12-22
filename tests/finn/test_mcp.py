@@ -111,12 +111,20 @@ def test_full_session_over_every_tool_makes_only_get_requests(mcp, server):
     assert all(any(re.fullmatch(a, p) for a in allowed) for p in paths), paths
 
 
-@pytest.mark.parametrize("tool,args", [("datafeeder_list_members", {"name": "secret_watch"}), ("newsfeeder_list_members", {"name": "Universe"}),
+@pytest.mark.parametrize("tool,args", [("datafeeder_list_members", {"name": "Default"}), ("newsfeeder_list_members", {"name": "Universe"}),
                                        ("newsfeeder_news", {"list": "mine"}), ("datafeeder_bars", {"symbol": "NV DA"}), ("datafeeder_bars", {"symbol": "NVDA", "limit": 99999}),
                                        ("newsfeeder_item", {"id": 0}), ("thesis_get", {"thesis_id": "../x"}), ("datafeeder_bars", {"symbol": "NVDA", "asof": "yesterday"}),
                                        ("ticker_request_status", {"symbols": []}), ("newsfeeder_news", {"market_wide": True, "ticker": "NVDA"})])
 def test_bad_input_is_refused_before_a_socket(mcp, server, tool, args):
     assert call(mcp, tool, args).is_error and server.requests == []
+
+
+def test_list_members_accepts_the_owners_named_groups(mcp, server):
+    # D80: watchlist/favorites are ordinary named lists; the feeder REST
+    # serves any NAME_RE name, so the read tool must too.
+    server.routes[("GET", "/datafeeder/v1/lists/watchlist")] = (200, {"symbols": ["QQQ"]})
+    r = call(mcp, "datafeeder_list_members", {"name": "watchlist"})
+    assert not r.is_error and server.requests[-1]["path"] == "/datafeeder/v1/lists/watchlist"
 
 
 def test_futures_symbols_pass_as_data(mcp, server):

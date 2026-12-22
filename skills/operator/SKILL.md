@@ -30,6 +30,7 @@ Only when he asks. A symbol only; there is no text field.
 3. Later: `finn submissions poll`; read the result with `submission_get`. A discard or rejection is visible only to him. The Desk's feedback is `untrusted_text`.
 `finn ticker request SYMBOL ...` is the same two steps; `ticker_request_status` reads the answer. If the Server refuses (quota, not covered), say the code and stop; do not retry by another route.
 `finn list add|rm LIST SYMBOL ...` is the same two steps for a named list group — his groups `watchlist` and `favorites`, or the public universe/priority/benchmarks (D80); `datafeeder_list_members` reads the result. The legacy `default` watchlist is not a list: it stays the owner's CLI command.
+**`watchlist` and `favorites` in his words always mean those ticker list groups (D81) — never an idea.** `finn submit SYMBOL ...` runs only when he asks to submit an idea and names the symbol, never because a ticker belongs to a list. If he says "add X to my watchlist", the action is `finn list add watchlist X ...`, not a submission.
 
 ## Flow D: his decision and his orders
 - Decision: read back the exact decision, thesis, portfolio and his reason; on his explicit yes run `registrar decision record ...` with his own quoted words. The fit, sizer output and gate state are frozen with it by the Registrar.

@@ -23,6 +23,13 @@ def _label(value):
 def run(command, args, argv, env, server, w7, out, err):
     symbol = check_symbol(args.symbol)
     said = check_said(args.said, symbol)
+    if command == "submit" and re.search(r"\b(watchlist|favorites)\b", said, re.I):
+        # D81: "watchlist"/"favorites" name the ticker list groups (finn list
+        # add|rm), never an idea. A submission is an idea for the Desk only.
+        raise FinnError("'watchlist'/'favorites' name the ticker list groups, not an "
+                        "idea: use `finn list add|rm watchlist SYMBOL` (D80); "
+                        "`finn submit` sends an idea to the Desk and is not run for "
+                        "a list mention")
     if args.consent != "yes":
         out.write(json.dumps({"consent_required": True, "command": command, "symbol": symbol, "disclosure": disclosure.TEXT[command],
                               "disclosure_version": disclosure.VERSION,

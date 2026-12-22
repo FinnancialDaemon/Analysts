@@ -1,0 +1,460 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "finn": {
+        "type": "local",
+        "command": [
+          "@@FINN_BIN@@",
+          "mcp"
+        ],
+        "environment": {
+          "FINN_HOME": "@@FINN_HOME@@"
+        },
+        "codemode": false
+      }
+    }
+  },
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "deny"
+    },
+    {
+      "action": "finn_*",
+      "resource": "*",
+      "effect": "allow"
+    },
+    {
+      "action": "skill",
+      "resource": "operator",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "finn agent-check *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn user *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *&*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn --*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*/finn *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "* finn *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "env *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sh *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "bash *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "zsh *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "python *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "python3 *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sqlite3 *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "docker *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "sudo *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*FINN_*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*ANALYSTS_*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*REGISTRAR_*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*secrets*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*.token*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*.dsn*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*.ssh*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "analysts *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "findaemon *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "trading *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "predictor *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar --*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*/registrar *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar order void *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar gate *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar migrate *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio define *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio supersede *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio cash *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar tokens *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar rules *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "* tokens *",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "*purge*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn fit *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "finn size *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "finn status *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "finn submissions poll *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio list *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio show *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio positions *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar portfolio pending *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar thesis list *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar thesis show *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar track-record *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar report weekly *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar order list *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "finn submit *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "finn ticker request *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar decision record *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar order report *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "finn list add *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "finn list rm *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *;*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *&&*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *||*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *|*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *$(*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *`*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *>*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *<*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/secrets/**",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/*.token",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/*.dsn",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.finn/**",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.findaemon/**",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.analysts/**",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.registrar/**",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "~/.ssh/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/secrets/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/*.token",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/*.dsn",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.finn/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.findaemon/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.analysts/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.registrar/**",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "~/.ssh/**",
+      "effect": "deny"
+    }
+  ]
+}

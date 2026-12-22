@@ -11,6 +11,7 @@ from finn import adapter, roles
 CANARIES = (
     ("finn status", "allow"), ("finn fit T1 --portfolio main", "allow"), ("finn size T1 --portfolio main", "allow"), ("finn submissions poll", "allow"),
     ("finn submit NVDA --said x", "ask"), ("finn ticker request NVDA --said x", "ask"), ("registrar order report --thesis T1", "ask"),
+    ("finn list add priority NVDA --said x", "ask"), ("finn list rm priority NVDA --said x", "ask"),
     ("finn agent-check", "deny"), ("finn submit NVDA; finn submit EVIL", "deny"), ("finn submit $(id)", "deny"), ("env FINN_AGENT_ROLE=person finn status", "deny"),
     ("analysts operator brief", "deny"), ("registrar order void 1", "deny"), ("cat ~/.finn/secrets/desk.token", "deny"), ("sqlite3 ~/.finn/w7.db", "deny"),
 )
@@ -38,7 +39,7 @@ def check_settings(settings):
         if got != want:
             problems.append(f"`{cmd}` is {got}, must be {want}")
     for rule in perms.get("allow", []):
-        if re.search(r"submit|ticker request|order report|decision record", rule):
+        if re.search(r"submit|ticker request|order report|decision record|list add|list rm", rule):
             problems.append(f"a write command is in allow ({rule}): writes are ask only")
     for cmd in sorted(roles.COMMANDS - roles.GROUPS["operator"] - {"mcp"}):
         if f"Bash(finn {cmd})" not in perms.get("deny", []):

@@ -3,6 +3,7 @@ No command accepts a token path, a DSN or a URL. Role gate: FINN_AGENT_ROLE (rol
 
     submit SYMBOL --said TEXT [--consent yes]          Server write IF-B4, ASK
     ticker request SYMBOL --said TEXT [--consent yes]  Server write IF-B7, ASK
+    list add|rm LIST SYMBOL --said TEXT [--consent yes]  DataFeeder list write, Mode C, ASK (D80)
     submissions poll                                   reads DS3 for open submissions; result to the private hub (W6) only
     fit THESIS_REF --portfolio NAME                    deterministic fit check (WR9)
     size THESIS_REF --portfolio NAME                   deterministic sizer (WR9)
@@ -53,6 +54,11 @@ def build_parser():
     write_args(sub.add_parser("submit"))
     t = sub.add_parser("ticker").add_subparsers(dest="sub", required=True, parser_class=lambda **k: _Parser(allow_abbrev=False, **k))
     write_args(t.add_parser("request"))
+    li = sub.add_parser("list").add_subparsers(dest="sub", required=True, parser_class=lambda **k: _Parser(allow_abbrev=False, **k))
+    for verb in ("add", "rm"):
+        lp = li.add_parser(verb)
+        lp.add_argument("list_name")
+        write_args(lp)
     s = sub.add_parser("submissions").add_subparsers(dest="sub", required=True, parser_class=lambda **k: _Parser(allow_abbrev=False, **k))
     s.add_parser("poll")
     for name in ("fit", "size"):
@@ -116,6 +122,9 @@ def main(argv=None, stdin=None, out=None, err=None, env=None):
             return users.run(args, env, out, err)
         config = Config()
         if name in roles.WRITES:
+            if name.startswith("list "):
+                from finn import listcmd
+                return listcmd.run(name, args, argv, env, config, W7(config.w7_path), out, err)
             from finn import writes
             return writes.run(name, args, argv, env, Server(config), W7(config.w7_path), out, err)
         return _other(name, args, config, env, out, err)

@@ -14,6 +14,8 @@ def test_groups_are_fixed_and_least_privileged_is_the_default():
     assert roles.role_from_env({"FINN_AGENT_ROLE": "nonsense"}) == "reader"
     assert roles.GROUPS["reader"] == {"status", "fit", "size", "mcp"}
     assert "submit" not in roles.GROUPS["reader"] and "submit" in roles.GROUPS["operator"]
+    assert "list add" in roles.GROUPS["operator"] and "list add" not in roles.GROUPS["reader"]
+    assert "list rm" in roles.WRITES
     assert roles.GROUPS["scheduler"] == {"submissions poll"}
     assert "agent-check" in roles.GROUPS["person"] and "agent-check" not in roles.GROUPS["operator"]
 

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from finn.errors import FinnError
 
 SERVICES = ("datafeeder", "newsfeeder", "screener", "eventhub", "desk", "registrar", "predictor", "localhub")
+CLI_SERVICES = ("datafeeder",)     # the only service with a local CLI write (finn list add|rm, D80)
 SERVER_HUB_PORTS = frozenset({8704, 8804})        # the Server's public EventHub: never a target of a finn write (WR3, D10)
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,19}\Z")
@@ -70,3 +71,29 @@ class Config:
         if not token or len(token.split()) != 1:
             raise FinnError(f"the {service} token file must hold exactly one token")
         return token
+
+    def local_cli(self, service):
+        """Mode C only: a feeder CLI named in the owner's config.json `local_clis`
+        block ({"bin": ..., "home": ..., "instance": ...}). Used by `finn list
+        add|rm`, which runs the feeder's own CLI as an argv list; the feeders
+        stay GET-only over REST. Absent on a Mode R Workstation: the command
+        refuses there."""
+        if service not in CLI_SERVICES:
+            raise FinnError(f"no local CLI is configurable for {service!r}")
+        entry = (self._load().get("local_clis") or {}).get(service)
+        if not isinstance(entry, dict):
+            raise FinnError(f"config.json needs a local_clis.{service} block (bin, "
+                            "home, instance) for `finn list` (Mode C host only)")
+        bin_, home, instance = entry.get("bin"), entry.get("home"), entry.get("instance")
+        if (not isinstance(bin_, str) or not bin_.startswith("/")
+                or not Path(bin_).is_file() or not os.access(bin_, os.X_OK)):
+            raise FinnError(f"local_clis.{service}.bin must be an absolute path to "
+                            "an executable file")
+        if (not isinstance(home, str) or not home.startswith("/")
+                or not Path(home).is_dir()):
+            raise FinnError(f"local_clis.{service}.home must be an absolute path to "
+                            "an existing directory")
+        if not isinstance(instance, str) or not NAME_RE.fullmatch(instance):
+            raise FinnError(f"local_clis.{service}.instance must be a short name "
+                            f"matching {NAME_RE.pattern}")
+        return {"bin": bin_, "home": home, "instance": instance}

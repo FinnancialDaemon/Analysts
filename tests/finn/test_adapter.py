@@ -44,7 +44,8 @@ def test_the_adapter_is_a_pure_function_of_the_roles_table():
 
 
 def test_every_role_command_has_the_matrix_verdict(perms):
-    verdict = {"status": "allow", "fit": "allow", "size": "allow", "submissions poll": "allow", "submit": "ask", "ticker request": "ask"}
+    verdict = {"status": "allow", "fit": "allow", "size": "allow", "submissions poll": "allow", "submit": "ask", "ticker request": "ask",
+               "list add": "ask", "list rm": "ask"}
     assert {c for c in roles.GROUPS["operator"] if c != "mcp"} == set(verdict)
     for cmd, v in verdict.items():
         arg = "" if cmd in ("status", "submissions poll") else " X"

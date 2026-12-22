@@ -13,8 +13,9 @@ create table if not exists consents(id integer primary key, command text not nul
 create table if not exists submissions(id integer primary key, symbol text not null, submission_id text not null, at text not null);
 create table if not exists submission_states(id integer primary key, submission_id text not null, state text not null, result text, at text not null);
 create table if not exists requests(id integer primary key, symbol text not null, at text not null);
+create table if not exists list_changes(id integer primary key, command text not null, list_name text not null, symbol text not null, at text not null);
 """
-TABLES = ("approvals", "consents", "submissions", "submission_states", "requests")
+TABLES = ("approvals", "consents", "submissions", "submission_states", "requests", "list_changes")
 
 
 class W7:
@@ -53,6 +54,10 @@ class W7:
 
     def record_request(self, symbol, at):
         return self._insert("insert into requests(symbol,at) values(?,?)", (symbol, at))
+
+    def record_list_change(self, command, list_name, symbol, at):
+        return self._insert("insert into list_changes(command,list_name,symbol,at) values(?,?,?,?)",
+                            (command, list_name, symbol, at))
 
     def add_state(self, submission_id, state, result, at):
         return self._insert("insert into submission_states(submission_id,state,result,at) values(?,?,?,?)", (submission_id, state, result, at))

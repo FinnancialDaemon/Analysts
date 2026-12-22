@@ -33,6 +33,10 @@
       "Bash(registrar order list *)"
     ],
     "ask": [
+      "Bash(finn list add)",
+      "Bash(finn list add *)",
+      "Bash(finn list rm)",
+      "Bash(finn list rm *)",
       "Bash(finn submit)",
       "Bash(finn submit *)",
       "Bash(finn ticker request)",

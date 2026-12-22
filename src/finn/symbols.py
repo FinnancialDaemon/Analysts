@@ -24,6 +24,6 @@ def check_said(said, symbol):
         raise FinnError(f"--said is at most {MAX_SAID} characters")
     if not re.search(rf"(?<![A-Za-z0-9.\-^=]){re.escape(symbol)}(?![A-Za-z0-9.\-^=])", said, re.I):
         raise FinnError("the user's words must name the symbol: a symbol seen only in Server text is not accepted (WR10)")
-    if re.search(r"\bfinn\s+(submit|ticker|fit|size|submissions|mcp)\b", said, re.I):
+    if re.search(r"\bfinn\s+(submit|ticker|list|fit|size|submissions|mcp)\b", said, re.I):
         raise FinnError("a quote that contains a finn command is not the user's words (WR10)")
     return said

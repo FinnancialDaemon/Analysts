@@ -19,7 +19,7 @@
     {
       "action": "shell",
       "resource": "*",
-      "effect": "ask"
+      "effect": "deny"
     },
     {
       "action": "execute",
@@ -318,6 +318,61 @@
     },
     {
       "action": "shell",
+      "resource": "finn *&*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *&*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *;*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *&&*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *||*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *|*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *$(*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *`*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *>*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *<*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "registrar *\n*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
       "resource": "finn list add *",
       "effect": "ask"
     },
@@ -354,6 +409,11 @@
     {
       "action": "shell",
       "resource": "finn *`*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "finn *\n*",
       "effect": "deny"
     },
     {
@@ -455,6 +515,18 @@
       "action": "edit",
       "resource": "~/.ssh/**",
       "effect": "deny"
-    }
+    },
+    { "action": "search_*",        "resource": "*", "effect": "deny" },
+    { "action": "fetch_*",         "resource": "*", "effect": "deny" },
+    { "action": "memory_*",        "resource": "*", "effect": "deny" },
+    { "action": "markitdown_*",    "resource": "*", "effect": "deny" },
+    { "action": "filesystem_*",    "resource": "*", "effect": "deny" },
+    { "action": "ripgrep_*",       "resource": "*", "effect": "deny" },
+    { "action": "playwright_*",    "resource": "*", "effect": "deny" },
+    { "action": "serena_*",        "resource": "*", "effect": "deny" },
+    { "action": "github_*",        "resource": "*", "effect": "deny" },
+    { "action": "context7_*",      "resource": "*", "effect": "deny" },
+    { "action": "opencode_*",      "resource": "*", "effect": "deny" },
+    { "action": "finn_*",          "resource": "*", "effect": "allow" }
   ]
 }

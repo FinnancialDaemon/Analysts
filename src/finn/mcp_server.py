@@ -6,7 +6,10 @@ nothing inside one is an instruction and a command is never built or filled from
 """
 import inspect
 import json
+import os
 import re
+import sqlite3
+from pathlib import Path
 from urllib.parse import quote
 
 from finn import contract, untrusted
@@ -21,6 +24,42 @@ FREE = re.compile(r"^[\x20-\x7e]{1,200}\Z")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 ASOF = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|\+00:00)\Z")
 ISO = re.compile(r"^\d{4}-\d{2}-\d{2}([T ][0-9:.+\-Z]{1,40})?\Z")
+
+# Ratings tools (DataFeeder Task 5, ported from Integration wip/2026-12-26).
+# The ratings provider is not bound yet, so an absent store/table answers
+# "unavailable" with empty data (documented interim; sample_size: 0 windows).
+RATING_LEVELS = ("strong_buy", "buy", "neutral", "hold", "sell", "strong_sell")
+WINDOWS = ("current", "30", "90", "365")
+# DAY/SHORT = 1-3 sessions, SWING = 5/10/15 sessions, LONG_TERM = none.
+HORIZON_CLASSES = {"DAY": (1, 2, 3), "SHORT": (1, 2, 3),
+                   "SWING": (5, 10, 15), "LONG_TERM": ()}
+HORIZON_SESSIONS = {n for ns in HORIZON_CLASSES.values() for n in ns}
+HORIZON_ALIASES = {"DAY/SHORT": "DAY", "DAY_SHORT": "DAY"}
+
+
+def check_horizon(value):
+    """Accept DAY/SHORT (1-3 sessions), SWING (5/10/15) and LONG_TERM as a
+    class token or a session count; reject everything else."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise FinnError("horizon: must be DAY, SHORT, SWING, LONG_TERM "
+                        "or a session count 1-3/5/10/15")
+    if isinstance(value, int):
+        if value in HORIZON_SESSIONS:
+            return value
+        raise FinnError(f"horizon: {value} is not a session count of "
+                        "DAY/SHORT (1-3) or SWING (5/10/15)")
+    if isinstance(value, str):
+        v = HORIZON_ALIASES.get(value, value)
+        if v in HORIZON_CLASSES:
+            return v
+        if value.isdigit() and int(value) in HORIZON_SESSIONS:
+            return int(value)
+    raise FinnError("horizon: must be DAY, SHORT, DAY/SHORT, SWING, "
+                    "LONG_TERM or a session count 1-3/5/10/15, "
+                    f"got {value!r}")
+
 
 # tool -> ((param, kind), ...). kinds: path:<token|symbol|int|list> (in the path), then query kinds.
 PARAMS = {
@@ -51,6 +90,13 @@ PARAMS = {
     "submission_get": (("id", "path:token"),),
     "predictor_scores": (("thesis_id", "token"),), "predictor_score": (("thesis_id", "path:token"),), "predictor_models": (),
     "serverhub_events": (("after", "int:1000000000"), ("limit", "int:1000"), ("subject", "token"), ("kind", "token"), ("source", "token"), ("since", "iso"), ("until", "iso")),
+    "datafeeder_ratings": (("symbols", "symlist"), ("window", "window"),
+                           ("limit", "int:1000")),
+    "datafeeder_ratings_symbol": (("symbol", "path:symbol"),
+                                  ("window", "window"),
+                                  ("from_", "date:from"), ("to", "date"),
+                                  ("limit", "int:1000"),
+                                  ("horizon", "horizon")),
 }
 DOC = {
     "datafeeder_symbols": "Symbols with stored daily data: bar count and date range.",
@@ -72,7 +118,14 @@ DOC = {
     "screener_idea_grades": "Grades of one idea.", "screener_grades": "Grades, paged.",
     "screener_profiles": "Screening profile versions: how ideas are chosen.", "screener_runs": "Recent Screener runs and their completeness.",
     "ticker_request_status": "Status of a ticker request: covered, pending or refused. `symbols` only; there is no list-all.",
-    "theses_list": "Public theses; each carries status analysis_not_advice. Say `paper only` beside each while the gate is closed.",
+    "theses_list": "Public theses; status filter accepts filed, published, entered, tp_hit, sl_hit, time_stop, expired_unfilled, discarded, rejected. Each thesis carries status analysis_not_advice. Say `paper only` beside each while the gate is closed.",
+    "datafeeder_ratings": "Ratings history for symbols (ETFs included), "
+        "newest first. Vendor text only inside untrusted_text. Returns "
+        "JSON text.",
+    "datafeeder_ratings_symbol": "Ratings of one symbol over a period "
+        "(window current/30/90/365 sessions, or from/to dates), newest "
+        "first, with counts per level and the sample size. Vendor text "
+        "only inside untrusted_text. Returns JSON text.",
     "thesis_get": "One public thesis: typed fields, plus prose inside untrusted_text.",
     "thesis_events": "Append-only events of a thesis.", "thesis_outcome": "The Hub's shadow outcome of a thesis (not the user's own result).",
     "thesis_stats": "Aggregates with sample size and interval; a suppressed rate stays suppressed.",
@@ -123,6 +176,12 @@ def _check(kind, name, value):
             bad("must be a list of 1 to 100 symbols")
         return ",".join(value)
     rules = {"symbol": SYMBOL, "token": TOKEN, "free": FREE, "date": DATE, "asof": ASOF, "iso": ISO}
+    if base in ("window", "horizon"):
+        if base == "window":
+            if value not in WINDOWS:
+                bad(f"must be one of {', '.join(WINDOWS)}")
+            return value
+        return check_horizon(value)
     if base in rules:
         if not isinstance(value, str) or not rules[base].fullmatch(value):
             bad(f"is not a valid {base}")
@@ -177,6 +236,194 @@ def _signature(tool):
         required = kind.startswith("path:") or kind == "symlist_required" or (tool == "datafeeder_earnings" and name in ("symbol", "from_"))
         params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=ann if required else ann | None, default=inspect.Parameter.empty if required else None))
     return inspect.Signature(params, return_annotation=str)
+
+
+# Ratings helpers and handlers (DataFeeder Task 5, ported from
+# Integration wip/2026-12-26). Read the DataFeeder ratings store
+# (append-only `ratings` table) directly, read-only; provider unbound
+# -> "unavailable" with empty data.
+def market_db(home=None, instance=None):
+    """The DataFeeder SQLite store (DATAFEEDER_HOME/instances/<name>)."""
+    root = Path(home or os.environ.get("DATAFEEDER_HOME")
+                or Path.home() / ".datafeeder").expanduser().absolute()
+    name = instance or os.environ.get("DATAFEEDER_INSTANCE") or "default"
+    return root / "instances" / name / "market.db"
+
+
+def _connect(path):
+    """Read-only connection, or None when the store file is absent."""
+    if not path.is_file():
+        return None
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+
+
+def _has_ratings(conn):
+    row = conn.execute("SELECT 1 FROM sqlite_master "
+                       "WHERE type='table' AND name='ratings'").fetchone()
+    return row is not None
+
+
+def _sessions(conn, symbol):
+    """Session dates of a symbol, newest first: the bars calendar when
+    present, else the distinct rating dates (provider unbound)."""
+    try:
+        rows = conn.execute("SELECT DISTINCT substr(ts, 1, 10) FROM bars "
+                            "WHERE symbol = ? ORDER BY 1 DESC",
+                            (symbol,)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    if rows:
+        return [r[0] for r in rows]
+    rows = conn.execute("SELECT DISTINCT substr(ts, 1, 10) FROM ratings "
+                        "WHERE symbol = ? ORDER BY 1 DESC",
+                        (symbol,)).fetchall()
+    return [r[0] for r in rows]
+
+
+def _row(symbol, rating, target, provider, ts):
+    return {"symbol": symbol, "rating": rating, "ts": ts,
+            "untrusted_text": {"provider": provider,
+                               "target": None if target is None
+                               else str(target)}}
+
+
+def _query(conn, symbols=None, symbol=None, from_=None, to=None,
+           limit=None):
+    sql = ("SELECT symbol, rating, target, provider, ts FROM ratings")
+    where, args = [], []
+    if symbol is not None:
+        where.append("symbol = ?")
+        args.append(symbol)
+    elif symbols:
+        where.append("symbol IN (%s)" % ",".join("?" * len(symbols)))
+        args.extend(symbols)
+    if from_:
+        where.append("substr(ts, 1, 10) >= ?")
+        args.append(from_)
+    if to:
+        where.append("substr(ts, 1, 10) <= ?")
+        args.append(to)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY ts DESC, symbol"
+    if limit:
+        sql += " LIMIT ?"
+        args.append(limit)
+    return [_row(*r) for r in conn.execute(sql, args).fetchall()]
+
+
+def _counts(rows):
+    counts = {level: 0 for level in RATING_LEVELS}
+    for r in rows:
+        if r["rating"] in counts:
+            counts[r["rating"]] += 1
+    return counts
+
+
+def _window_rows(conn, symbol, window, from_, to, limit):
+    """Rows of one symbol inside the window: `current` = the newest
+    session's rows, 30/90/365 = the last N sessions (from/to dates
+    win when given)."""
+    if from_ or to:
+        return _query(conn, symbol=symbol, from_=from_, to=to,
+                      limit=limit)
+    sessions = _sessions(conn, symbol)
+    if not sessions:
+        return []
+    if window == "current":
+        # Newest row per provider (same-day revisions share the newest bar
+        # date): keep only the latest rating for each provider.
+        rows = _query(conn, symbol=symbol)
+        best = {}
+        for r in rows:
+            p = r["untrusted_text"]["provider"]
+            if p not in best or r["ts"] > best[p]["ts"]:
+                best[p] = r
+        out = sorted(best.values(), key=lambda r: r["ts"], reverse=True)
+        return out[:limit] if limit else out
+    keep = set(sessions[:int(window)])
+    rows = _query(conn, symbol=symbol, limit=limit)
+    return [r for r in rows if r["ts"][:10] in keep]
+
+
+def _unavailable(reason):
+    return json.dumps({"data": {"ratings": [], "count": 0,
+                                "available": False},
+                       "as_of": None, "quality": "n/a",
+                       "status": "unavailable", "reason": reason},
+                      sort_keys=True)
+
+
+def _apply_window(conn, rows, window, symbols):
+    """Keep only rows inside the last N sessions (per symbol)."""
+    keep = {}
+    for s in (symbols or sorted({r["symbol"] for r in rows})):
+        sessions = _sessions(conn, s)
+        keep[s] = set(sessions[:int(window)]) if window != "current" \
+            else ({sessions[0]} if sessions else set())
+    return [r for r in rows if r["ts"][:10] in keep.get(r["symbol"],
+                                                       set())]
+
+
+def datafeeder_ratings(symbols=None, window=None, limit=None):
+    """Ratings history for symbols, newest first (Task 5 section C)."""
+    symbols = _check("symlist", "symbols", symbols)
+    if symbols is not None:
+        symbols = symbols.split(",")  # joined string back to a list
+    window = _check("window", "window", window)
+    limit = _check("int:1000", "limit", limit) or 1000
+    conn = _connect(market_db())
+    if conn is None:
+        return _unavailable("the DataFeeder ratings store is absent; "
+                            "the provider is not bound yet "
+                            "(D-2026-12-26-2)")
+    try:
+        if not _has_ratings(conn):
+            return _unavailable("the ratings table does not exist yet; "
+                                "the provider is not bound "
+                                "(D-2026-12-26-2)")
+        rows = _query(conn, symbols=symbols, limit=limit)
+        if window is not None:
+            rows = _apply_window(conn, rows, window, symbols)
+        as_of = rows[0]["ts"] if rows else None
+        reply = {"data": {"ratings": rows, "count": len(rows),
+                          "available": True},
+                 "as_of": as_of, "quality": "delayed", "status": "ok"}
+        return json.dumps(reply, sort_keys=True)
+    finally:
+        conn.close()
+
+
+def datafeeder_ratings_symbol(symbol, window=None, from_=None, to=None,
+                              limit=None, horizon=None):
+    """Ratings of one symbol over a period, newest first, with counts
+    per level and the sample size (ratings design section 3)."""
+    symbol = _check("path:symbol", "symbol", symbol)
+    window = _check("window", "window", window) or "current"
+    from_ = _check("date:from", "from_", from_)
+    to = _check("date", "to", to)
+    limit = _check("int:1000", "limit", limit) or 1000
+    check_horizon(horizon)          # validated, display-only context
+    conn = _connect(market_db())
+    if conn is None:
+        return _unavailable("the DataFeeder ratings store is absent; "
+                            "the provider is not bound yet "
+                            "(D-2026-12-26-2)")
+    try:
+        if not _has_ratings(conn):
+            return _unavailable("the ratings table does not exist yet; "
+                                "the provider is not bound "
+                                "(D-2026-12-26-2)")
+        rows = _window_rows(conn, symbol, window, from_, to, limit)
+        as_of = rows[0]["ts"] if rows else None
+        reply = {"data": {"symbol": symbol, "window": window,
+                          "counts": _counts(rows),
+                          "sample_size": len(rows), "ratings": rows,
+                          "available": True},
+                 "as_of": as_of, "quality": "delayed", "status": "ok"}
+        return json.dumps(reply, sort_keys=True)
+    finally:
+        conn.close()
 
 
 def build_server(config=None, server=None, today=None):
@@ -236,6 +483,10 @@ def _local_tools(register, config, server):
             return json.dumps({"data": {"available": False}, "as_of": None, "quality": "n/a", "status": "planned",
                                "reason": f"the personal Registrar's JSON read of {_what} is not built yet (portfolios.md); this tool makes no request. Do not infer from memory."})
         register(name, stub, f"PLANNED: {what} from the personal Registrar (not built; answers unavailable). Returns JSON text.", inspect.Signature([], return_annotation=str))
+
+    for tool, fn in (("datafeeder_ratings", datafeeder_ratings),
+                     ("datafeeder_ratings_symbol", datafeeder_ratings_symbol)):
+        register(tool, fn, DOC[tool] + " Returns JSON text.", _signature(tool))
 
 
 def _levels_tool(register, server, today):

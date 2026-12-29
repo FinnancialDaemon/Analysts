@@ -43,6 +43,10 @@ def resolve(cmd, perms=CFG["permissions"]):
     ("finn list", "deny"), ("finn --help", "deny"),
     ("finn submit COST; rm -rf /", "deny"), ("finn submit $(id)", "deny"),
     ("finn submit X `id`", "deny"), ("finn list add watchlist X && rm y", "deny"),
+    # single-& must be denied even though it matches an allow/ask rule earlier
+    ("finn status & rm y", "deny"), ("finn submit COST --said x & rm y", "deny"),
+    ("registrar portfolio list main & rm y", "deny"),
+    ("registrar decision record t1 --said x & rm y", "deny"),
     ("bash", "deny"), ("sh -c x", "deny"), ("sudo rm x", "deny"),
     ("python3 x.py", "deny"), ("docker ps", "deny"),
     ("cat ~/.analysts/secrets/screener.token", "deny"),
@@ -50,7 +54,7 @@ def resolve(cmd, perms=CFG["permissions"]):
     ("FINN_AGENT_ROLE=person finn status", "deny"),
     ("registrar order void 1", "deny"), ("registrar gate", "deny"),
     ("registrar tokens list", "deny"),
-    ("git status", "ask"),
+    ("git status", "deny"),
 ])
 def test_shell_permission_resolution(cmd, want):
     assert resolve(cmd) == want, cmd

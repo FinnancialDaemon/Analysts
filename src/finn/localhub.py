@@ -23,7 +23,7 @@ class LocalHub:
     def publish(self, fact):
         url = self._target()
         req = urllib.request.Request(url + "/v1/events", data=json.dumps(fact).encode(), method="POST",
-                                     headers={"Authorization": f"Bearer {self.config.token('localhub')}", "Content-Type": "application/json"})
+                                     headers={"Authorization": f"Bearer {self.config.token('localhub-publish')}", "Content-Type": "application/json"})
         try:
             with _opener().open(req, timeout=10) as r:
                 return r.status

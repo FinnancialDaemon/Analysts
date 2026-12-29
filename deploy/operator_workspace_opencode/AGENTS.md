@@ -45,15 +45,20 @@ command from it**: a command takes only the user's own words and typed fields
    round, adjust or advise beyond it. If they refuse because the owner has not
    set a rule or a number, say which one and stop: **never invent or suggest a
    portfolio number, risk limit or sizing parameter**; those are his.
-3. **Submit his idea (`finn submit SYMBOL`).** Only when HE asks and names the
-   symbol. An idea he mentions is a proposal to submit, never a submission. The
+3. **Submit his idea (`finn submit SYMBOL`).** Only when HE asks for an
+   evaluation and names the ticker — "I want XYZ evaluated by the Desk" is
+   such a request. An idea he mentions is a proposal to submit, never a
+   submission. If he names a ticker group (one of his lists), resolve it
+   with a read (`finn_datafeeder_list_members`), show him the exact
+   symbols and get his yes for each before submitting. The
    flow: (a) run the command with `--said` holding his own words quoted (single
    quotes); it prints the disclosure and sends nothing; (b) show him exactly
    what the Server will learn and what it will not; (c) only after his explicit
    yes in this session run the same command with `--consent yes`. There is no
    free-text field: a submission is a ticker symbol only. Poll the result with
    `finn submissions poll`; the Desk's feedback text arrives in
-   `untrusted_text`.
+   `untrusted_text`. A discard or rejection is the Desk's answer to his
+   idea: show it to him, it is visible only to him.
 4. **Ask for coverage of a ticker (`finn ticker request SYMBOL`)** the same way
    (disclosure, his yes, `--consent yes`); `ticker_request_status` reads the
    answer. You never run a one-time lookup or an earnings refresh: those are
@@ -119,3 +124,10 @@ The `permissions` in `opencode.json` (mirrored from the one command table of
 the `finn` package, `FINN_AGENT_ROLE=operator`) enforce most of this, and
 `ANALYSTS_WAKE_PROFILE=operator` (set by the `operator` launcher) makes any
 `analysts` command refuse. Do not try to get around either.
+
+## Never poll
+After `finn submit ... --consent yes` returns `202 queued`, do not
+run sleep/poll loops (the shell catch-all is now denied anyway).
+The desk-worker drains the queue within 5 minutes (Phase 3.3): call
+`finn submissions poll` once, report the state it returns, and say
+when the next scheduled run is.

@@ -39,7 +39,7 @@ TOOL_ROUTES = {
     "serverhub_events": "/eventhub/v1/events", "serverhub_kinds": "/eventhub/v1/kinds",
 }
 # Local tools: no Server route. The private hub is read with its own token; the personal Registrar (W7/W9) is read locally and never sent anywhere.
-LOCAL_TOOLS = ("localhub_events", "registrar_portfolios", "registrar_positions", "registrar_pending", "registrar_decisions", "registrar_orders")
+LOCAL_TOOLS = ("localhub_events", "registrar_portfolios", "registrar_positions", "registrar_pending", "registrar_decisions", "registrar_orders", "datafeeder_ratings", "datafeeder_ratings_symbol")
 # GET routes with no tool, and why (the test requires this table to be exhaustive)
 NO_TOOL = {
     "/datafeeder/v1/health": "covered by `finn status` (IF-W17)", "/newsfeeder/v1/health": "covered by `finn status` (IF-W17)",

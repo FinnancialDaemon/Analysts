@@ -27,6 +27,9 @@ def home(fhome, hub, server):
     p = fhome / "secrets" / "localhub.token"
     p.write_text("tok_local_secret\n")
     p.chmod(0o600)
+    p = fhome / "secrets" / "localhub-publish.token"
+    p.write_text("tok_local_publish\n")
+    p.chmod(0o600)
     hub.routes[("POST", "/v1/events")] = (200, {"stored": 1, "duplicates": 0, "unwatched": 0})
     return fhome
 
@@ -47,7 +50,7 @@ def test_poll_publishes_the_result_to_the_private_hub_only(home, server, hub, mo
     assert len(hub.requests) == 1 and hub.requests[0]["path"] == "/v1/events"
     fact = json.loads(hub.requests[0]["body"])
     assert fact["kind"] == "submission_result" and fact["subject"] == "NVDA" and fact["payload"]["state"] == "approved"
-    assert hub.requests[0]["auth"] == "Bearer tok_local_secret"
+    assert hub.requests[0]["auth"] == "Bearer tok_local_publish"
     assert W7(Config().w7_path).open_submissions() == []
 
 

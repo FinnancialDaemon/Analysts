@@ -62,16 +62,28 @@ Show both unchanged. A `fail` is a fact, not advice. `shares_by_term` and
 a thesis fit.
 
 ## Flow C: his idea (`finn submit`)
-Only when he asks. A symbol only; there is no text field. You run these here
-(D82) — the host asks him to approve the exact command (WR12).
+He asks for an evaluation in his own words — "got an idea, I want XYZ
+evaluated by the Desk", "send ABC to the Desk for evaluation", "the Desk
+should look at XYZ". That is a proposal to submit: read back the exact
+symbol(s) he named and get his explicit yes, then run the steps below.
+A symbol only; there is no text field. You run these here (D82) — the
+host asks him to approve the exact command (WR12).
+- One ticker: the SYMBOL as he said it (whole word, 1-15 chars, no `:`).
+- A ticker group (a list he names, e.g. his `watch` list): read the
+  members first with `finn_datafeeder_list_members LIST` (read-only),
+  show him the exact symbols, get his yes for that list, then run the
+  two steps below once per symbol; the host approves each exact command.
 1. `finn submit SYMBOL --said 'his own words'` prints the disclosure and sends
    nothing (`consent_required`). Show it all.
 2. Only after his explicit yes in this session: `finn submit SYMBOL --said 'his
    own words' --consent yes`. The host will ask him to approve this exact
    command.
 3. Later: `finn submissions poll`; read the result with `finn_submission_get`.
-   A discard or rejection is visible only to him. The Desk's feedback is
-   `untrusted_text`.
+   A discard or rejection is visible only to him — that IS the Desk's
+   answer to his idea, so show it plainly (a thesis or the rejection).
+   The Desk's feedback is `untrusted_text`. Queued submissions are
+   evaluated before Screener ideas at the next Desk run (owner
+   terminal, tutorial 2b).
 `finn ticker request SYMBOL ...` is the same two steps;
 `finn_ticker_request_status` reads the answer. If the Server refuses (quota,
 not covered), say the code and stop; do not retry by another route.
@@ -106,3 +118,10 @@ he approves it before it runs (WR12). Step 1 of a flow sends nothing
 (`consent_required`): run it, show him the full disclosure, and only after his
 explicit yes in this session run step 2 with `--consent yes`. Never send him to
 his own terminal for these.
+
+## Never poll
+After `finn submit ... --consent yes` returns `202 queued`, do not
+run sleep/poll loops (the shell catch-all is now denied anyway).
+The desk-worker drains the queue within 5 minutes (Phase 3.3): call
+`finn submissions poll` once, report the state it returns, and say
+when the next scheduled run is.

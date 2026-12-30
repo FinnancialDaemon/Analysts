@@ -113,7 +113,7 @@ DOC = {
     "newsfeeder_search": "Full-text search over stored news (text inside untrusted_text).",
     "newsfeeder_item": "One stored news item by numeric id (text inside untrusted_text).",
     "newsfeeder_list_members": "Members of a named news list (D80: any valid list name; the public lists are universe, priority, benchmarks).",
-    "newsfeeder_counts": "Vendor mention counts (transitional).",
+    "newsfeeder_counts": "Vendor mention counts (`from_` and `to` YYYY-MM-DD required; transitional).",
     "screener_ideas": "Shared ideas of the Server's Screener. `status` filters all (default) / graded / ungraded on whether the idea has a grade; each idea carries its newest `grade` (null when ungraded) inside untrusted text rules. `limit` 1-1000.", "screener_idea": "One idea with its frozen snapshot.",
     "screener_idea_grades": "Grades of one idea.", "screener_grades": "Grades, paged.",
     "screener_profiles": "Screening profile versions: how ideas are chosen.", "screener_runs": "Recent Screener runs and their completeness.",

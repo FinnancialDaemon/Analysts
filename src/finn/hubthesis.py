@@ -27,6 +27,8 @@ def read(server, ref):
     status, body = server.get("registrar", f"/v1/theses/{check_ref(ref)}")
     if status != 200:
         raise FinnError(f"the thesis could not be read (HTTP {status})")
+    if isinstance(body.get("thesis"), dict):
+        body = body["thesis"]
     plan, derived = body.get("plan"), body.get("derived")
     if not isinstance(plan, dict) or not isinstance(derived, dict):
         raise FinnError("the thesis has no plan or derived block")
@@ -60,11 +62,22 @@ def read(server, ref):
 def last_quote(server, ticker):
     status, body = server.get("datafeeder", f"/v1/quotes/{ticker}")
     q = body.get("quote") if status == 200 else None
-    if not isinstance(q, dict):
-        raise FinnError("no stored quote for this symbol (the entry status needs one)")
-    price = _dec(q.get("price") if isinstance(q.get("price"), str) else (None if q.get("price") is None else str(q["price"])), "quote.price")
-    ts = q.get("ts") if isinstance(q.get("ts"), str) else None
-    return {"price": price, "ts": ts[:40] if ts else None, "quality": body.get("quality") if isinstance(body.get("quality"), str) and re.fullmatch(r"[a-z/]{1,12}", body["quality"]) else None}
+    if isinstance(q, dict):
+        price = _dec(q.get("price") if isinstance(q.get("price"), str) else (None if q.get("price") is None else str(q["price"])), "quote.price")
+        ts = q.get("ts") if isinstance(q.get("ts"), str) else None
+        return {"price": price, "ts": ts[:40] if ts else None, "quality": body.get("quality") if isinstance(body.get("quality"), str) and re.fullmatch(r"[a-z/]{1,12}", body["quality"]) else None}
+    b_status, b_body = server.get("datafeeder", f"/v1/bars/{ticker}", query={"limit": 1})
+    bars = b_body.get("bars") if b_status == 200 else None
+    if isinstance(bars, list) and bars and isinstance(bars[-1], dict) and bars[-1].get("close") is not None:
+        bar = bars[-1]
+        raw_c = bar["close"]
+        price = _dec(raw_c if isinstance(raw_c, str) else str(raw_c), "bar.close")
+        ts = bar.get("ts") or bar.get("date")
+        ts_s = ts[:40] if isinstance(ts, str) else None
+        if ts_s and DATE.fullmatch(ts_s):
+            ts_s = f"{ts_s}T21:00:00Z"
+        return {"price": price, "ts": ts_s, "quality": "eod"}
+    raise FinnError("no stored quote for this symbol (the entry status needs one)")
 
 
 def gate_state(server):

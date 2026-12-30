@@ -53,6 +53,12 @@ exact commands.
    `finn_datafeeder_bars`, `finn_get_levels`, `finn_newsfeeder_ticker_news`,
    `finn_datafeeder_earnings`). An unknown earnings date is said out loud.
    Quote age and `quality` are said (delayed or unofficial data).
+   - **When `finn_datafeeder_quote` returns 404 / no live quote:** state
+     clearly why a live price may be unavailable (outside regular market hours,
+     weekend/holiday, or EOD-only feed), and ALWAYS show the latest **End of
+     Day (EOD) close** from `finn_datafeeder_bars` (plus pre-opening /
+     post-close price if available in the tool output; otherwise state that
+     none is stored). Omit `timeframe` or pass `1d` (never `"daily"`).
 
 ## Flow B: fit and size (only for a portfolio he names)
     finn fit THESIS_REF --portfolio NAME
@@ -85,8 +91,13 @@ host asks him to approve the exact command (WR12).
    evaluated before Screener ideas at the next Desk run (owner
    terminal, tutorial 2b).
 `finn ticker request SYMBOL ...` is the same two steps;
-`finn_ticker_request_status` reads the answer. If the Server refuses (quota,
-not covered), say the code and stop; do not retry by another route.
+`finn_ticker_request_status` reads the answer. If a ticker is **not in
+`universe`** or its request status is **`pending`**, tell the user clearly
+that it is not yet covered / still pending and will be provided as soon as
+information arrives — the system pursues pending requests automatically, and
+if no request exists yet, offer to run the two-step `finn ticker request
+SYMBOL` flow. If the Server refuses (quota, not covered), say the code and
+stop; do not retry by another route.
 
 ## Flow D: his decision and his orders
 - Decision: read back the exact decision, thesis, portfolio and his reason; on

@@ -100,9 +100,9 @@ PARAMS = {
 }
 DOC = {
     "datafeeder_symbols": "Symbols with stored daily data: bar count and date range.",
-    "datafeeder_bars": "Daily bars of one symbol (futures symbols allowed: data only). `asof` gives the point-in-time view. `limit` 1-5000.",
-    "datafeeder_bars_batch": "Daily bars of 1-100 symbols in one call.",
-    "datafeeder_quote": "The last stored quote with prev_close; `quality` says delayed or unofficial.",
+    "datafeeder_bars": "Daily bars of one symbol (omit timeframe or use `1d`; futures symbols allowed: data only). `asof` gives the point-in-time view. `limit` 1-5000.",
+    "datafeeder_bars_batch": "Daily bars of 1-100 symbols in one call (omit timeframe or use `1d`).",
+    "datafeeder_quote": "The last stored quote with prev_close; `quality` says delayed or unofficial. If 404 (off-hours, weekend, or EOD-only feed), tell the user why and show the latest EOD bar close from datafeeder_bars (plus pre-market/post-close if available).",
     "datafeeder_adjustments": "Split re-adjustments the feeder detected.",
     "datafeeder_list_members": "Members of a named list (D80): the owner's watchlist/favorites groups or the public universe, priority, benchmarks.",
     "datafeeder_earnings": "One stock's stored report dates (`symbol` and `from_` required).",

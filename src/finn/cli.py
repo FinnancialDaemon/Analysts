@@ -7,7 +7,8 @@ No command accepts a token path, a DSN or a URL. Role gate: FINN_AGENT_ROLE (rol
     submissions poll                                   reads DS3 for open submissions; result to the private hub (W6) only
     fit THESIS_REF --portfolio NAME                    deterministic fit check (WR9)
     size THESIS_REF --portfolio NAME                   deterministic sizer (WR9)
-    status                                             one line per component, no secrets
+    status                                             one line per component plus predictor health, no secrets
+    man [TOPIC]                                        built-in operator manual (or detailed help for a topic)
     agent-check [--host H]                             verifies the generated permissions against canary commands
     mcp                                                read-only MCP server on stdio
     user add NAME --ttl D [--out DIR] [--dry-run] [--timeout S]   OWNER, Server shell: the eight tokens of a user (finn/users.py); role `owner`
@@ -43,7 +44,12 @@ def _seconds(text):
 
 
 def build_parser():
-    p = _Parser(prog="finn", allow_abbrev=False)
+    p = _Parser(
+        prog="finn",
+        allow_abbrev=False,
+        description="FinnancialDaemon operator CLI (paper only).",
+        epilog="Run `finn man` for the full operator manual or `finn man TOPIC` for detailed help.",
+    )
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=lambda **k: _Parser(allow_abbrev=False, **k))
 
     def write_args(sp):
@@ -66,6 +72,8 @@ def build_parser():
         f.add_argument("thesis_ref")
         f.add_argument("--portfolio", required=True)
     sub.add_parser("status")
+    mp = sub.add_parser("man", help="show the operator manual or help for a topic")
+    mp.add_argument("topic", nargs="?", default=None)
     ac = sub.add_parser("agent-check")
     ac.add_argument("--host", default="claude-code")
     sub.add_parser("mcp")
@@ -113,6 +121,9 @@ def main(argv=None, stdin=None, out=None, err=None, env=None):
             if argv[:1] == ["user"]:
                 e.code = 2                                       # multiuser.md 5.1: 2 = usage or validation error
             raise
+        if args.cmd == "man":
+            from finn import man
+            return man.run(args.topic, out, err)
         name = command_name(args)
         role = roles.role_from_env(env)
         if not roles.allows(role, name):

@@ -98,9 +98,58 @@ def test_status_one_line_per_component_no_secrets_and_a_stopped_w5_shows(home, s
     code, out, err = finn("status")
     assert code == 0, err
     lines = [l for l in out.splitlines() if l.strip()]
-    assert len(lines) == 10
+    assert len(lines) == 11
     w5 = next(l for l in lines if l.startswith("W5"))
     assert "stopped" in w5 and "tok_abc123" not in out and "secretvalue" not in out
-    for comp in ("W1", "W5", "W6", "W7", "W9", "W10", "W11", "W13"):
+    for comp in ("W1", "W5", "W6", "W7", "W9", "W10", "W11", "W13", "predictor"):
         assert any(l.startswith(comp) for l in lines), comp
     assert next(l for l in lines if l.startswith("W10")).split()[1] == "unknown"       # no status reported = unknown, never invented as running
+
+
+def test_status_predictor_ready(home, server, monkeypatch):
+    monkeypatch.setenv("FINN_AGENT_ROLE", "reader")
+    server.routes[("GET", "/predictor/v1/health")] = (200, {"status": "ok"})
+    code, out, err = finn("status")
+    assert code == 0, err
+    pred = next(l for l in out.splitlines() if l.startswith("predictor "))
+    assert pred.startswith("predictor ready ")
+    assert server.requests == [r for r in server.requests if r["method"] == "GET" and r["path"] == "/predictor/v1/health"]
+    assert server.requests[0]["auth"] is None
+    assert "secretvalue" not in out + err
+
+
+def test_status_predictor_unreachable_http_error(home, server, monkeypatch):
+    monkeypatch.setenv("FINN_AGENT_ROLE", "reader")
+    server.routes[("GET", "/predictor/v1/health")] = (503, {"status": "down"})
+    code, out, err = finn("status")
+    assert code == 0, err
+    pred = next(l for l in out.splitlines() if l.startswith("predictor "))
+    assert pred.startswith("predictor unreachable ") and "http_503" in pred
+    assert "secretvalue" not in out + err
+
+
+def test_status_predictor_unreachable_connection_error(home, monkeypatch):
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed_port = s.getsockname()[1]
+    cfg = json.loads((home / "config.json").read_text())
+    cfg["bases"]["predictor"] = f"http://127.0.0.1:{closed_port}/predictor"
+    (home / "config.json").write_text(json.dumps(cfg))
+    monkeypatch.setenv("FINN_AGENT_ROLE", "reader")
+    code, out, err = finn("status")
+    assert code == 0, err
+    pred = next(l for l in out.splitlines() if l.startswith("predictor "))
+    assert pred.startswith("predictor unreachable ")
+
+
+def test_status_predictor_not_configured(home, server, monkeypatch):
+    cfg = json.loads((home / "config.json").read_text())
+    del cfg["bases"]["predictor"]
+    (home / "config.json").write_text(json.dumps(cfg))
+    monkeypatch.setenv("FINN_AGENT_ROLE", "reader")
+    code, out, err = finn("status")
+    assert code == 0, err
+    pred = next(l for l in out.splitlines() if l.startswith("predictor "))
+    assert pred.startswith("predictor not_configured ")
+    assert server.requests == []

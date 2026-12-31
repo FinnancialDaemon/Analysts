@@ -153,4 +153,5 @@ def test_finn_status_ignores_an_unconfigured_predictor(fhome, server):
     (fhome / "config.json").write_text(json.dumps(cfg))
     (fhome / "secrets" / "predictor.token").unlink()
     out = io.StringIO()
-    assert status.run(Config(), out) == 0 and out.getvalue().count("\n") == len(status.COMPONENTS) and server.requests == []
+    assert status.run(Config(), out) == 0 and out.getvalue().count("\n") == len(status.COMPONENTS) + 1 and server.requests == []
+    assert "predictor not_configured" in out.getvalue()

@@ -106,7 +106,7 @@ DOC = {
     "datafeeder_adjustments": "Split re-adjustments the feeder detected.",
     "datafeeder_list_members": "Members of a named list (D80): the owner's watchlist/favorites groups or the public universe, priority, benchmarks.",
     "datafeeder_earnings": "One stock's stored report dates (`symbol` and `from_` required).",
-    "datafeeder_earnings_calendar": "Market-wide earnings calendar window (transitional).",
+    "datafeeder_earnings_calendar": "Market-wide earnings report calendar window (transitional).",
     "datafeeder_futures": "Configured futures instruments and contracts (data only).",
     "newsfeeder_news": "Stored news, newest first. Titles and bodies arrive inside untrusted_text. `list` only a public list.",
     "newsfeeder_ticker_news": "News tagged with one ticker (text inside untrusted_text).",
@@ -503,7 +503,7 @@ def _levels_tool(register, server, today):
             raise FinnError(str(e)) from None
         return json.dumps({"data": untrusted.sanitize(report), "as_of": as_of, "quality": None, "status": "ok"}, sort_keys=True)
     P = inspect.Parameter
-    register("get_levels", get_levels, "PRICE anchors (ATR, SMAs, swing highs and lows, 52-week range, earnings dates) measured from daily bars on or before `as_of` (YYYY-MM-DD). Numbers only, no verdict. Returns JSON text.",
+    register("get_levels", get_levels, "PRICE anchors (ATR, SMAs, swing highs and lows, 52-week range, earnings report dates) measured from daily bars on or before `as_of` (YYYY-MM-DD). Numbers only, no verdict. Returns JSON text.",
              inspect.Signature([P("symbol", P.KEYWORD_ONLY, annotation=str), P("as_of", P.KEYWORD_ONLY, annotation=str), P("benchmark", P.KEYWORD_ONLY, annotation=str | None, default=None)], return_annotation=str))
 
 
